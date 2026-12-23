@@ -1,6 +1,6 @@
 [project]
 name = "tg-scope-mcp"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
 readme = "README.md"
 authors = [{name = "Nikita-quartZ"}]
@@ -13,7 +13,13 @@ Repository = "https://github.com/Nikita-quartZ/tg-scope-mcp"
 Issues = "https://github.com/Nikita-quartZ/tg-scope-mcp/issues"
 
 [project.optional-dependencies]
-broker = ["cryptography>=45,<52", "telethon>=1.42,<2", "starlette>=0.49,<2", "uvicorn>=0.38,<1"]
+broker = [
+    "cryptography>=45,<52",
+    "telethon>=1.42,<2",
+    "starlette>=0.49,<2",
+    "uvicorn>=0.38,<1",
+    "segno>=1.6,<2",
+]
 
 [project.scripts]
 tg-scope = "tg_scope.cli:main"

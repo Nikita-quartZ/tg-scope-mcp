@@ -18,6 +18,7 @@ class Account(Model):
     session: str = Field(repr=False)
     owner: int
     namespace: str
+    label: str = "Основной"
 
 
 class Contents(Model):
@@ -64,6 +65,16 @@ class Vault:
         vault = cls(path, key, salt, data.account)
         vault._current = envelope
         return vault
+
+    def create_profile(self, account: Account) -> "Vault":
+        if not account.namespace.isalnum() or account.owner == self.account.owner:
+            raise Denied
+        path = self.path.with_name(f"profile-{account.namespace}.vault")
+        if path.exists():
+            raise Denied
+        other = Vault(path, self._key, self._salt, account)
+        other.save(Policy(account=account.owner))
+        return other
 
     def load(self) -> Policy:
         envelope = Envelope.model_validate_json(read_private(self.path))

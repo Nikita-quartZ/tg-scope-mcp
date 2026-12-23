@@ -5,7 +5,9 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>TG Scope · Доступ к чатам</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/accounts.css" />
     <script src="/app.js" defer></script>
+    <script src="/accounts.js" defer></script>
   </head>
   <body>
     <header>
@@ -14,11 +16,102 @@
           <svg><use href="/icons.svg#logo" /></svg>TG Scope
         </div>
         <div class="right">
+          <select id="profiles" aria-label="Аккаунт Telegram" hidden></select>
+          <button id="add" hidden>+ Аккаунт</button>
           <span class="mode" id="mode">Подключение</span><span class="status"><i></i>Локально</span>
         </div>
       </div>
     </header>
-    <main class="width">
+    <section class="width" id="auth" hidden>
+      <div class="connect">
+        <svg class="brand"><use href="/icons.svg#logo" /></svg>
+        <h1 id="authTitle">Подключить Telegram</h1>
+        <p id="intro">
+          Ключи приложения нужны один раз. Каждый аккаунт подключается отдельно по QR-коду
+        </p>
+        <form id="entry" autocomplete="off">
+          <label id="aliasLabel"
+            >Название аккаунта для ИИ<input
+              id="alias"
+              placeholder="Например, рабочий"
+              maxlength="38"
+              required
+          /></label>
+          <div id="keys">
+            <div class="row">
+              <b>Ключи приложения</b
+              ><a href="https://my.telegram.org/apps" rel="noreferrer noopener" target="_blank"
+                >Получить в Telegram ↗</a
+              >
+            </div>
+            <p>
+              На сайте Telegram открой API development tools и создай приложение или выбери
+              существующее
+            </p>
+            <label
+              >API ID<input
+                id="appId"
+                inputmode="numeric"
+                placeholder="Числовой идентификатор"
+                pattern="[0-9]+"
+                required
+            /></label>
+            <label
+              >API hash<input
+                id="appHash"
+                type="password"
+                placeholder="32 символа"
+                autocomplete="off"
+                pattern="[a-fA-F0-9]{32}"
+                required
+            /></label>
+          </div>
+          <div id="vaultFields">
+            <label
+              ><span id="passLabel">Создай пароль хранилища TG Scope</span
+              ><input
+                id="vaultPass"
+                type="password"
+                placeholder="Минимум 12 символов"
+                minlength="12"
+                autocomplete="new-password"
+                required
+            /></label>
+            <label id="repeatLabel"
+              >Повтори пароль<input
+                id="repeatPass"
+                type="password"
+                autocomplete="new-password"
+                required
+            /></label>
+          </div>
+          <button class="blue" id="begin">Показать QR-код</button>
+        </form>
+        <div id="scan" hidden>
+          <img id="qr" alt="QR-код для входа в свой Telegram" />
+          <p>QR-код обновляется автоматически. Не пересылай его другим</p>
+        </div>
+        <form id="factor" hidden>
+          <label
+            >Облачный пароль Telegram<input
+              id="twoFactor"
+              type="password"
+              required
+              autocomplete="off" /></label
+          ><button class="blue">Продолжить</button>
+        </form>
+        <p id="authError" role="alert" hidden></p>
+        <button id="cancel" class="link" hidden>Назад</button>
+        <div class="tip">
+          <svg><use href="/icons.svg#lock" /></svg
+          ><span
+            >Ключи и сессии хранятся на этом Mac в зашифрованном файле. Все чаты изначально закрыты
+            для ИИ</span
+          >
+        </div>
+      </div>
+    </section>
+    <main class="width" hidden>
       <div class="heading">
         <div>
           <h1>Доступ к чатам</h1>

@@ -26,13 +26,13 @@ from tg_scope.domain.models import (
 )
 
 
-def client_for(account: Account) -> TelegramClient:
+def client_for(account: Account, *, login_updates: bool = False) -> TelegramClient:
     return TelegramClient(
         StringSession(account.session),
         account.api_id,
         account.api_hash,
         device_model="TG Scope",
-        receive_updates=False,
+        receive_updates=login_updates,
         flood_sleep_threshold=0,
         request_retries=1,
         connection_retries=2,

@@ -5,41 +5,17 @@ import getpass
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 
 from tg_scope.adapters.demo import Demo, example
 from tg_scope.adapters.storage import FilePolicies, private_directory
 from tg_scope.application.owner import Owner
-from tg_scope.application.ports import Policies
+from tg_scope.application.profiles import Profiles
 from tg_scope.application.reading import Reading
 from tg_scope.domain.models import Denied
 from tg_scope.transport.local import listen
 
 BASE = Path.home() / ".local" / "share" / "tg-scope"
-
-
-@asynccontextmanager
-async def backend(folder: Path, demo: bool) -> AsyncIterator[tuple[Any, Policies]]:
-    if demo:
-        policies = FilePolicies(folder, 0)
-        if not policies.path.exists():
-            policies.save(example())
-        yield Demo(), policies
-    else:
-        from tg_scope.adapters.telegram import connected
-        from tg_scope.adapters.vault import Vault
-
-        vault_path = folder / "account.vault"
-        if not vault_path.is_file():
-            raise FileNotFoundError
-        if not sys.stdin.isatty():
-            raise Denied
-        vault = Vault.unlock(vault_path, getpass.getpass("Пароль хранилища TG Scope › "))
-        async with connected(vault.account) as source:
-            yield source, vault
 
 
 async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
@@ -51,16 +27,36 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
 
             await login(folder)
             return
-        async with backend(folder, args.demo) as (source, policies):
-            policies.load()
-            async with listen(path, Reading(source, policies), args.reader_uid):
+        from tg_scope.adapters.accounts import Accounts
+        from tg_scope.interfaces.admin.http import panel
+
+        accounts = Accounts(folder)
+        try:
+            if args.demo:
+                policies = FilePolicies(folder, 0)
+                if not policies.path.exists():
+                    policies.save(example())
+                policies.load()
+                demo = Demo()
+                broker: Reading | Profiles = Reading(demo, policies)
+                ui: Owner | Accounts = Owner(demo, policies, True)
+            else:
+                if args.command == "serve":
+                    if not sys.stdin.isatty():
+                        raise Denied
+                    await accounts.unlock(getpass.getpass("Пароль хранилища TG Scope › "))
+                    if not accounts.profiles.items:
+                        raise Denied
+                broker = accounts.profiles
+                ui = accounts
+            async with listen(path, broker, args.reader_uid):
                 if args.command == "serve":
                     print("Служба чтения запущена", flush=True)
                     await asyncio.Event().wait()
                 else:
-                    from tg_scope.interfaces.admin.http import panel
-
-                    await panel(Owner(source, policies, args.demo))
+                    await panel(ui)
+        finally:
+            await accounts.close()
 
 
 def main() -> None:

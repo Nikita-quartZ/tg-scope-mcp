@@ -1,4 +1,5 @@
 import asyncio
+import json
 import secrets
 import socket
 import webbrowser
@@ -12,8 +13,9 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from tg_scope.adapters.accounts import Accounts, LoginIssue
 from tg_scope.application.owner import Change, Owner
-from tg_scope.domain.models import Conflict, Denied
+from tg_scope.domain.models import Conflict, Denied, History, Updates
 
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
@@ -21,13 +23,13 @@ HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
     ),
 }
 
 
-def application(owner: Owner, host: str, token: str) -> Starlette:
+def application(owner: Owner | Accounts, host: str, token: str) -> Starlette:
     expiry = monotonic() + 1800
 
     async def endpoint(request: Request) -> Response:
@@ -38,7 +40,14 @@ def application(owner: Owner, host: str, token: str) -> Starlette:
             return reject(403)
         if request.method in ("GET", "HEAD"):
             name = request.url.path[1:] or "index.html"
-            if name not in ("index.html", "app.js", "style.css", "icons.svg"):
+            if name not in (
+                "index.html",
+                "app.js",
+                "accounts.js",
+                "accounts.css",
+                "style.css",
+                "icons.svg",
+            ):
                 return reject(404)
             return FileResponse(STATIC / name, headers=HEADERS)
 
@@ -59,11 +68,38 @@ def application(owner: Owner, host: str, token: str) -> Starlette:
                     return reject(413)
                 data.extend(part)
             async with asyncio.timeout(120):
-                if request.url.path == "/api/view":
-                    result = await owner.view()
+                route = request.path_params["operation"]
+                if route not in ("view", "save", "sample"):
+                    if isinstance(owner, Accounts):
+                        return JSONResponse(await owner.auth(route, data), headers=HEADERS)
+                    if route == "status":
+                        return JSONResponse({"demo": True}, headers=HEADERS)
+                    return reject(404)
+                if isinstance(owner, Accounts):
+                    profile = owner.profiles.get(request.headers.get("x-profile", ""))
+                    current = profile.owner
+                    reader = profile.reading
                 else:
-                    result = await owner.change(Change.model_validate_json(data))
+                    current = owner
+                    reader = None
+                if route == "view":
+                    result = await current.view()
+                elif route == "save":
+                    result = await current.change(Change.model_validate_json(data))
+                else:
+                    if reader is None:
+                        return reject(404)
+                    params = json.loads(data)
+                    key = params["chat"]
+                    if params["right"] == "history":
+                        result = await reader.run(History(chat=key, limit=5))
+                    elif params["right"] == "updates":
+                        result = await reader.run(Updates(chat=key, limit=5))
+                    else:
+                        raise Denied
             return JSONResponse(result, headers=HEADERS)
+        except LoginIssue as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422, headers=HEADERS)
         except Conflict:
             return reject(409)
         except (Denied, ValidationError):
@@ -73,14 +109,13 @@ def application(owner: Owner, host: str, token: str) -> Starlette:
 
     return Starlette(
         routes=[
-            Route("/api/view", endpoint, methods=["POST"]),
-            Route("/api/save", endpoint, methods=["POST"]),
+            Route("/api/{operation}", endpoint, methods=["POST"]),
             Route("/{path:path}", endpoint),
         ]
     )
 
 
-async def panel(owner: Owner) -> None:
+async def panel(owner: Owner | Accounts) -> None:
     token = secrets.token_urlsafe(32)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

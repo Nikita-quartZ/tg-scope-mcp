@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from tg_scope.application.profiles import Profiles
 from tg_scope.application.reading import Reading
 from tg_scope.domain.models import Busy, Denied, Packet, Request
 
@@ -51,7 +52,7 @@ def prepare(path: Path) -> None:
 
 
 @asynccontextmanager
-async def listen(path: Path, reading: Reading, uid: int) -> AsyncIterator[None]:
+async def listen(path: Path, reading: Reading | Profiles, uid: int) -> AsyncIterator[None]:
     prepare(path)
     gate = asyncio.Semaphore(3)
 

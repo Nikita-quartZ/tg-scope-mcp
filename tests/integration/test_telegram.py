@@ -69,3 +69,22 @@ async def test_flood(telegram, policies):
     telegram.client.get_messages.side_effect = errors.FloodWaitError(request=None, capture=60)
     with pytest.raises(Busy):
         await telegram.fetch(policies.load().grants["product"].chat, History(chat="product"))
+
+
+async def test_dialog_keys_are_stable_and_per_account(telegram):
+    async def dialogs(**kwargs):
+        for number in (777000, 1234, 5678):
+            yield SimpleNamespace(
+                id=number,
+                entity=SimpleNamespace(access_hash=42, deleted=number == 5678),
+                name="Диалог",
+                is_user=True,
+                is_group=False,
+            )
+
+    telegram.client.iter_dialogs = dialogs
+    first = await telegram.dialogs()
+    assert first == await telegram.dialogs()
+    assert len(first) == 1 and first[0].peer_id == 1234
+    other = Telegram(telegram.client, telegram.account.model_copy(update={"namespace": "other"}))
+    assert first[0].key != (await other.dialogs())[0].key

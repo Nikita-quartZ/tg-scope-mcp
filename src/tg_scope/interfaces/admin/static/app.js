@@ -48,6 +48,8 @@ function updateActions() {
   $("#save span").textContent = busy ? "Подожди…" : changes ? "Сохранить · " + changes : "Сохранить"
   $("#preview").disabled = !state || busy
   $("#reload").disabled = busy
+  $("#profiles").disabled = busy
+  $("#add").disabled = busy
   $(".workspace").inert = busy
 }
 async function api(method, data = {}) {
@@ -58,7 +60,11 @@ async function api(method, data = {}) {
   try {
     const response = await fetch("/api/" + method, {
       method: "POST",
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      headers: {
+        "X-Profile": activeProfile,
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify(data),
       credentials: "omit",
       redirect: "error",
@@ -204,6 +210,13 @@ function render() {
   )
   tip.prepend(icon("lock"))
   panel.append(tip)
+  const saved = state.grants[key] || []
+  if (!state.demo && (saved.includes("history") || saved.includes("updates"))) {
+    const sample = element("button", "sample", "Проверить чтение")
+    sample.onclick = () => showSample(key, saved.includes("history") ? "history" : "updates")
+    sample.disabled = Boolean(dirtyCount())
+    panel.append(sample)
+  }
 }
 function preview(confirming = false) {
   $("#title").textContent = confirming ? "Подтверди доступ" : "Что видит ИИ"
@@ -211,7 +224,7 @@ function preview(confirming = false) {
     ? "Тексты попадут в контекст модели. Подтверди, что у тебя есть необходимые разрешения и согласия участников этих чатов"
     : dirtyCount()
       ? "Так будет выглядеть доступ после сохранения изменений"
-      : "Сейчас ИИ доступны только эти чаты и операции"
+      : "Доступ к чатам выбранного аккаунта"
   const content = $("#content")
   content.replaceChildren()
   for (const chat of state.chats) {
@@ -258,4 +271,3 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = true
   }
 })
-api("view")
