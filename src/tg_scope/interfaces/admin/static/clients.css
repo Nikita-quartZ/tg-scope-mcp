@@ -1,0 +1,151 @@
+#clients {
+  font-size: 0.91rem;
+  padding: 0.45rem 0.86rem;
+  color: #385072;
+}
+#clients svg {
+  width: 1.1rem;
+}
+#preferences {
+  width: min(36rem, 95vw);
+}
+#preferences .tabs {
+  margin: 1rem 0;
+}
+#rules label {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  justify-content: space-between;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+#rules b {
+  font-weight: 600;
+}
+#rules small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.87rem;
+  margin-top: 0.22rem;
+}
+#rules select {
+  padding: 0.6rem 0.65rem;
+  flex: none;
+  background: white;
+  font-size: 0.95rem;
+  min-width: 11rem;
+  border: 1px solid #cfd8e8;
+  border-radius: 0.65rem;
+}
+#nativeHint,
+#clientResult,
+#clientApply,
+#snippet {
+  margin-top: 1rem;
+}
+#clientResult {
+  color: #2446ad;
+}
+#clientResult:empty {
+  display: none;
+}
+#clientApply,
+#snippet {
+  width: 100%;
+}
+#snippet {
+  height: 11rem;
+  border: 1px solid #d3dceb;
+  border-radius: 0.6rem;
+  padding: 0.8rem;
+}
+.reviewPage {
+  display: grid;
+  place-items: center;
+  padding: 1.1rem;
+}
+.reviewBox {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 1.3rem;
+  padding: 2rem;
+  width: min(33rem, 100%);
+  box-shadow: 0 12px 36px #23335a0a;
+  min-width: 0;
+}
+.reviewBox h1 {
+  margin: 1.5rem 0 0.9rem;
+  font-size: 1.55rem;
+}
+.reviewBox p {
+  margin-top: 0.8rem;
+  font-size: 1rem;
+}
+.target {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.65rem 1rem;
+  background: #f0f4fb;
+  border-radius: 0.8rem;
+  padding: 1rem;
+  margin: 1.12rem 0;
+}
+.target span {
+  color: var(--muted);
+}
+.target b {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+  text-align: left;
+}
+.decisionButtons {
+  display: flex;
+  gap: 0.65rem;
+  margin-top: 1.6rem;
+}
+.decisionButtons button {
+  flex: 1;
+  min-height: 3.1rem;
+  font-size: 0.96rem;
+}
+#time {
+  text-align: center;
+  font-size: 0.86rem;
+}
+@media (max-width: 1120px) {
+  #clients span {
+    display: none;
+  }
+}
+@media (max-width: 620px) {
+  #rules label {
+    display: grid;
+    gap: 0.5rem;
+  }
+  #rules select {
+    width: 100%;
+  }
+  .reviewBox {
+    padding: 1.15rem;
+  }
+  #clients {
+    padding: 0.4rem;
+    min-width: 36px;
+  }
+  .account select {
+    max-width: 39vw;
+  }
+  .decisionButtons {
+    flex-wrap: wrap;
+  }
+}
+
+#preferences.standalone {
+  position: static;
+  margin: auto;
+  box-shadow: 0 16px 38px #1f334511;
+  border: 1px solid var(--line);
+  max-height: calc(100dvh - 6rem);
+}

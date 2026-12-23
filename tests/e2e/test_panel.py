@@ -17,13 +17,17 @@ from tg_scope.interfaces.admin.http import application
 
 
 @asynccontextmanager
-async def website(policies):
+async def website(policies, *, reviews=None, clients=None):
     secret = secrets.token_urlsafe()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         host = f"127.0.0.1:{sock.getsockname()[1]}"
-        ui = policies if isinstance(policies, Accounts) else Owner(Demo(), policies, True)
-        app = application(ui, host, secret)
+        ui = (
+            policies
+            if policies is None or isinstance(policies, Accounts)
+            else Owner(Demo(), policies, True)
+        )
+        app = application(ui, host, secret, reviews=reviews, clients=clients)
         server = uvicorn.Server(uvicorn.Config(app, log_level="critical", ws="none"))
         task = asyncio.create_task(server.serve(sockets=[sock]))
         try:
@@ -425,4 +429,221 @@ async def test_slow_thread_cannot_replace_another_chat(tmp_path):
         await asyncio.wait_for(slow_done.wait(), 5)
         await page.wait_for_load_state("networkidle")
         await expect(page.locator(".bubble p")).to_have_text("engineering")
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_client_config_and_button_from_stdio(tmp_path, monkeypatch):
+    import json
+    import sys
+    import tempfile
+    import tomllib
+    from pathlib import Path
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    from tests.integration.test_clients import EXAMPLE
+    from tg_scope.adapters.clients import ClientSettings
+    from tg_scope.application.profiles import Profile
+    from tg_scope.application.reading import Reading
+    from tg_scope.application.review import Reviews
+    from tg_scope.domain.models import AccessRequest, Policy
+    from tg_scope.transport.local import listen
+
+    accounts = Accounts(tmp_path)
+    settings = ClientSettings(tmp_path)
+    config = settings.paths["codex"]
+    config.parent.mkdir()
+    config.write_text(EXAMPLE)
+    store = FilePolicies(tmp_path, 0)
+    store.save(Policy(account=0))
+    demo = Demo()
+    accounts.profiles.register(
+        Profile(
+            "a", "Личный", "Telegram Web", Owner(demo, store, False, web=True), Reading(demo, store)
+        )
+    )
+    reviews = Reviews(accounts.profiles, cooldown=0)
+    tabs = []
+
+    def open_tab(url):
+        tabs.append(url)
+        return True
+
+    monkeypatch.setattr("tg_scope.interfaces.admin.http.webbrowser.open", open_tab)
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        sock = Path(folder) / "r.sock"
+        params = StdioServerParameters(
+            command=str(Path(sys.executable).with_name("tg-scope")),
+            args=["mcp", "--socket", str(sock)],
+        )
+        async with (
+            website(accounts, reviews=reviews, clients=settings) as url,
+            listen(sock, accounts.profiles, os.getuid(), reviews=reviews),
+            stdio_client(params) as (incoming, outgoing),
+            ClientSession(incoming, outgoing) as session,
+            async_playwright() as playwright,
+        ):
+            await session.initialize()
+            browser = await playwright.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+            context = await browser.new_context(viewport={"width": 1440, "height": 780})
+            page = await context.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            await page.goto(url)
+            await expect(page.locator(".chat")).to_have_count(9)
+            await page.locator("#clients").click()
+            await expect(page.locator("#listing")).to_have_value("inherit")
+            await page.locator("#listing").select_option("allow")
+            await page.locator("#reading").select_option("ask")
+            await page.locator("#changes").select_option("ask")
+            await expect(page.locator("#changes option[value=allow]")).to_have_count(0)
+            assert config.read_text() == EXAMPLE
+            if os.getenv("CLIENT_SHOT"):
+                await page.screenshot(path=os.environ["CLIENT_SHOT"])
+            await page.locator("#clientApply").click()
+            await expect(page.locator("#clientResult")).to_contain_text("сохранены")
+            native = tomllib.loads(config.read_text())["mcp_servers"]["tg-scope"]["tools"]
+            assert native["list_chats"]["approval_mode"] == "approve"
+            assert all(
+                native[name]["approval_mode"] == "prompt"
+                for name in [
+                    "history",
+                    "context",
+                    "search",
+                    "updates",
+                    "request_access",
+                    "request_client_mode",
+                ]
+            )
+            await page.locator('[data-client="claude"]').click()
+            await expect(page.locator("#snippet")).to_be_visible()
+            assert (
+                "mcp__tg-scope__request_access"
+                in json.loads(await page.locator("#snippet").input_value())["permissions"]["ask"]
+            )
+            await page.locator("#clientClose").click()
+            assert not (await session.call_tool("list_chats", {})).structuredContent["chats"]
+            for action, choice, expected in [
+                ("grant", "decline", False),
+                ("grant", "approve", True),
+                ("revoke", "approve", False),
+            ]:
+                request = asyncio.create_task(
+                    session.call_tool(
+                        "request_access",
+                        {"action": action, "chat": "Анна Волкова", "profile": "Личный"},
+                    )
+                )
+                async with asyncio.timeout(5):
+                    while not tabs:  # noqa: ASYNC110
+                        await asyncio.sleep(0.03)
+                review = await page.context.new_page()
+                await review.set_viewport_size({"width": 850, "height": 760})
+                await review.goto(tabs.pop())
+                await expect(review.locator("#chat")).to_have_text("Анна Волкова")
+                await expect(review.locator("#profile")).to_have_text("Личный")
+                assert "#" not in review.url
+                assert not request.done()
+                assert ("anna" in store.load().grants) == (action == "revoke")
+                if os.getenv("REVIEW_SHOT") and action == "grant":
+                    await review.screenshot(path=os.environ["REVIEW_SHOT"])
+                await review.locator("#" + choice).click()
+                result = await asyncio.wait_for(request, 5)
+                assert result.structuredContent["status"] == (
+                    "approved" if choice == "approve" else "not_approved"
+                )
+                await expect(review.locator("#request")).to_be_hidden()
+                await expect(page.locator("#allowed span")).to_have_text("1" if expected else "0")
+                await review.close()
+                assert (
+                    bool((await session.call_tool("list_chats", {})).structuredContent["chats"])
+                    == expected
+                )
+            before = config.read_text()
+            for choice in ("decline", "approve"):
+                request = asyncio.create_task(
+                    session.call_tool(
+                        "request_client_mode",
+                        {"client": "codex", "group": "reading", "mode": "allow"},
+                    )
+                )
+                async with asyncio.timeout(5):
+                    while not tabs:  # noqa: ASYNC110
+                        await asyncio.sleep(0.03)
+                review = await page.context.new_page()
+                await review.set_viewport_size({"width": 850, "height": 760})
+                await review.goto(tabs.pop())
+                await expect(review.locator("#question")).to_contain_text("Codex")
+                await expect(review.locator("#chat")).to_have_text("Спрашивать → Разрешить")
+                await expect(review.locator("#profile")).to_have_text("Чтение сообщений")
+                assert not request.done() and config.read_text() == before
+                if os.getenv("MODE_SHOT"):
+                    await review.screenshot(path=os.environ["MODE_SHOT"])
+                await review.locator("#" + choice).click()
+                result = await asyncio.wait_for(request, 5)
+                assert result.structuredContent["status"] == (
+                    "approved" if choice == "approve" else "not_approved"
+                )
+                if choice == "decline":
+                    assert config.read_text() == before
+                else:
+                    native = tomllib.loads(config.read_text())["mcp_servers"]["tg-scope"]["tools"]
+                    assert native["history"]["approval_mode"] == "approve"
+                    assert native["request_client_mode"]["approval_mode"] == "prompt"
+                await expect(review.locator("#request")).to_be_hidden()
+                await review.close()
+            await page.locator("#clients").click()
+            await expect(page.locator("#reading")).to_have_value("allow")
+            await page.locator("#clientClose").click()
+            _, writer = await asyncio.open_unix_connection(sock)
+            writer.write(
+                AccessRequest(action="grant", chat="Анна Волкова").model_dump_json().encode()
+                + b"\n"
+            )
+            await writer.drain()
+            async with asyncio.timeout(3):
+                while not tabs:  # noqa: ASYNC110
+                    await asyncio.sleep(0.02)
+                writer.close()
+                await writer.wait_closed()
+                while reviews.pending:  # noqa: ASYNC110
+                    await asyncio.sleep(0.02)
+            assert not store.load().grants and not errors
+            await browser.close()
+    await accounts.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_standalone_preferences_without_telegram(tmp_path):
+    import httpx
+
+    from tests.integration.test_clients import setup_file
+
+    clients, path = setup_file(tmp_path)
+    before = path.read_text()
+    async with website(None, clients=clients) as url, async_playwright() as p:
+        origin, secret = url.split("/#")
+        headers = {"Origin": origin, "Authorization": "Bearer " + secret}
+        async with httpx.AsyncClient(base_url=origin, headers=headers) as http:
+            for route in ("view", "save", "conversation", "sample", "review", "decide", "begin"):
+                assert (await http.post("/api/" + route, json={})).status_code == 404
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page(viewport={"width": 1150, "height": 760})
+        await page.goto(url)
+        await expect(page.locator("#reading")).to_have_value("inherit")
+        await expect(page.locator("#preferences")).to_be_visible()
+        await expect(page.locator("#clientClose")).to_be_hidden()
+        await expect(page.locator("main")).to_be_hidden()
+        await expect(page.locator("#auth")).to_be_hidden()
+        if os.getenv("STANDALONE_SHOT"):
+            await page.screenshot(path=os.environ["STANDALONE_SHOT"])
+        await page.locator("#reading").select_option("ask")
+        assert path.read_text() == before
+        await page.locator("#clientApply").click()
+        await expect(page.locator("#clientResult")).to_contain_text("сохранены")
+        await page.reload()
+        await expect(page.locator("#reading")).to_have_value("ask")
+        assert "approval_mode" in path.read_text()
         await browser.close()

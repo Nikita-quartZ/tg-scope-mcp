@@ -12,6 +12,7 @@ from tg_scope.adapters.storage import FilePolicies, private_directory
 from tg_scope.application.owner import Owner
 from tg_scope.application.profiles import Profiles
 from tg_scope.application.reading import Reading
+from tg_scope.application.review import Reviews
 from tg_scope.domain.models import Denied
 from tg_scope.transport.local import listen
 
@@ -51,12 +52,17 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
                         raise Denied
                 broker = accounts.profiles
                 ui = accounts
-            async with listen(path, broker, args.reader_uid):
+            reviews = (
+                None
+                if args.command == "serve"
+                else Reviews(ui if isinstance(ui, Owner) else ui.profiles)
+            )
+            async with listen(path, broker, args.reader_uid, reviews=reviews):
                 if args.command == "serve":
                     print("Служба чтения запущена", flush=True)
                     await asyncio.Event().wait()
                 else:
-                    await panel(ui)
+                    await panel(ui, reviews=reviews)
         finally:
             await accounts.close()
 
@@ -66,6 +72,7 @@ def main() -> None:
         prog="tg-scope", description="Локальное чтение выбранных чатов"
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("clients", help="Открыть настройки MCP без подключения к Telegram")
     sub.add_parser("login", help="Войти в свой аккаунт из терминала")
     for cmd, help_text in [
         ("panel", "Панель и служба чтения"),
@@ -93,7 +100,12 @@ def main() -> None:
     logging.getLogger("telethon").disabled = True
     logging.getLogger("telethon").setLevel(logging.CRITICAL)
     try:
-        asyncio.run(run(args, folder, path))
+        if args.command == "clients":
+            from tg_scope.interfaces.admin.http import panel
+
+            asyncio.run(panel(None))
+        else:
+            asyncio.run(run(args, folder, path))
     except KeyboardInterrupt:
         return
     except BlockingIOError:

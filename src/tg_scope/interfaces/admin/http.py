@@ -13,7 +13,9 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from tg_scope.adapters.accounts import Accounts, LoginIssue
+from tg_scope.adapters.clients import Client, ClientEdit, ClientSettings
 from tg_scope.application.owner import Change, Conversation, Owner
+from tg_scope.application.review import Decision, Reviews
 from tg_scope.domain.models import Conflict, Denied, History, Updates
 
 STATIC = Path(__file__).parent / "static"
@@ -29,10 +31,23 @@ HEADERS = {
 
 
 def application(
-    owner: Owner | Accounts, host: str, token: str, ready: asyncio.Event | None = None
+    owner: Owner | Accounts | None,
+    host: str,
+    token: str,
+    ready: asyncio.Event | None = None,
+    *,
+    reviews: Reviews | None = None,
+    clients: ClientSettings | None = None,
 ) -> Starlette:
     keys = {token: monotonic() + 1800}
     next_open = 0.0
+
+    async def review_tab(secret: str) -> bool:
+        return await asyncio.to_thread(webbrowser.open, f"http://{host}/review.html#{secret}")
+
+    if reviews:
+        reviews.open = review_tab
+        reviews.plan_mode = clients.plan if clients else None
 
     async def reopen() -> Response:
         # Секрет получает только системный браузер владельца, никогда сам запрос
@@ -64,6 +79,10 @@ def application(
             name = request.url.path[1:] or "index.html"
             if name not in (
                 "index.html",
+                "review.html",
+                "review.js",
+                "clients.js",
+                "clients.css",
                 "app.js",
                 "accounts.js",
                 "accounts.css",
@@ -92,10 +111,15 @@ def application(
             if expiry is not None and monotonic() < expiry:
                 return JSONResponse({"reload": True}, headers=HEADERS)
             return await reopen()
-        if expiry is None:
-            return reject(403)
-        if monotonic() >= expiry:
-            return reject(410)
+        route = request.path_params["operation"]
+        review_route = route in ("review", "decide")
+        if not review_route:
+            if expiry is None:
+                return reject(403)
+            if monotonic() >= expiry:
+                return reject(410)
+        elif reviews is None:
+            return reject(404)
         try:
             data = bytearray()
             async for part in request.stream():
@@ -103,7 +127,30 @@ def application(
                     return reject(413)
                 data.extend(part)
             async with asyncio.timeout(120):
-                route = request.path_params["operation"]
+                if review_route:
+                    if reviews is None:
+                        return reject(404)
+                    if route == "review":
+                        return JSONResponse(reviews.info(header), headers=HEADERS)
+                    approved = await reviews.decide(header, Decision.model_validate_json(data))
+                    return JSONResponse({"approved": approved}, headers=HEADERS)
+                if route in ("client-config", "client-save"):
+                    if clients is None:
+                        return reject(404)
+                    query = (
+                        Client.model_validate_json(data)
+                        if route == "client-config"
+                        else ClientEdit.model_validate_json(data)
+                    )
+                    async with clients.lock:
+                        status = await asyncio.to_thread(clients.run, query)
+                    return JSONResponse(status, headers=HEADERS)
+                if owner is None:
+                    if route != "status":
+                        return reject(404)
+                    if ready:
+                        ready.set()
+                    return JSONResponse({"clientsOnly": True}, headers=HEADERS)
                 if (
                     route == "status"
                     and ready is not None
@@ -162,7 +209,7 @@ def application(
     )
 
 
-async def panel(owner: Owner | Accounts) -> None:
+async def panel(owner: Owner | Accounts | None, *, reviews: Reviews | None = None) -> None:
     token = secrets.token_urlsafe(32)
     ready = asyncio.Event()
     if isinstance(owner, Accounts):
@@ -171,7 +218,14 @@ async def panel(owner: Owner | Accounts) -> None:
         sock.bind(("127.0.0.1", 0))
         host = f"127.0.0.1:{sock.getsockname()[1]}"
         config = uvicorn.Config(
-            application(owner, host, token, ready),
+            application(
+                owner,
+                host,
+                token,
+                ready,
+                reviews=reviews,
+                clients=None if isinstance(owner, Owner) else ClientSettings.local(),
+            ),
             access_log=False,
             log_level="critical",
             proxy_headers=False,
@@ -190,6 +244,9 @@ async def panel(owner: Owner | Accounts) -> None:
             print("Вкладка панели авторизована", flush=True)
             if isinstance(owner, Accounts):
                 await asyncio.to_thread((owner.folder / "panel.ready").touch, mode=0o600)
+            elif owner is None:
+                await asyncio.sleep(1800)
+                server.should_exit = True
 
         async with asyncio.TaskGroup() as group:
             opening = group.create_task(launch())

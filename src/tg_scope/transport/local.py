@@ -17,7 +17,8 @@ from pydantic import ValidationError
 
 from tg_scope.application.profiles import Profiles
 from tg_scope.application.reading import Reading
-from tg_scope.domain.models import Busy, Denied, Packet, Request
+from tg_scope.application.review import Reviews
+from tg_scope.domain.models import AccessRequest, Busy, Denied, ModeRequest, Packet, WireRequest
 
 
 def peer_uid(fd: int) -> int:
@@ -52,7 +53,9 @@ def prepare(path: Path) -> None:
 
 
 @asynccontextmanager
-async def listen(path: Path, reading: Reading | Profiles, uid: int) -> AsyncIterator[None]:
+async def listen(
+    path: Path, reading: Reading | Profiles, uid: int, *, reviews: Reviews | None = None
+) -> AsyncIterator[None]:
     prepare(path)
     gate = asyncio.Semaphore(3)
 
@@ -66,8 +69,22 @@ async def listen(path: Path, reading: Reading | Profiles, uid: int) -> AsyncIter
                 if not raw:
                     return
                 request = Packet.model_validate_json(raw).root
-            async with asyncio.timeout(25), gate:
-                output = await reading.run(request)
+            if isinstance(request, (AccessRequest, ModeRequest)):
+                if reviews is None:
+                    raise Denied
+                # Прерываем запрос, когда клиент закрыл соединение или прислал второй пакет
+                async with asyncio.timeout(56), asyncio.TaskGroup() as group:
+                    reply = group.create_task(reviews.request(request))
+                    closed = group.create_task(reader.read(1))
+                    await asyncio.wait([reply, closed], return_when=asyncio.FIRST_COMPLETED)
+                    if reply.done():
+                        closed.cancel()
+                        output = reply.result()
+                    else:
+                        reply.cancel()
+            else:
+                async with asyncio.timeout(25), gate:
+                    output = await reading.run(request)
         except (Denied, ValidationError, ValueError):
             output = {"error": "access_denied"}
         except Busy:
@@ -101,9 +118,9 @@ async def listen(path: Path, reading: Reading | Profiles, uid: int) -> AsyncIter
         await asyncio.to_thread(path.unlink, missing_ok=True)
 
 
-async def call(path: Path, action: Request) -> dict[str, Any]:
+async def call(path: Path, action: WireRequest) -> dict[str, Any]:
     try:
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(59 if isinstance(action, (AccessRequest, ModeRequest)) else 30):
             reader, writer = await asyncio.open_unix_connection(path, limit=512 * 1024)
             try:
                 writer.write(action.model_dump_json().encode() + b"\n")

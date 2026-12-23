@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import Field
@@ -86,7 +87,9 @@ class Owner:
             "legacy": {k: g.operations for k, g in policy.grants.items() if g.rights != "read"},
         }
 
-    async def change(self, change: Change) -> dict[str, Any]:
+    async def change(
+        self, change: Change, *, valid: Callable[[], bool] | None = None
+    ) -> dict[str, Any]:
         async with self.lock:
             current = self.policies.load()
             if current.revision != change.revision:
@@ -111,6 +114,8 @@ class Owner:
                 allowed[key] = Grant(chat=chat, rights="read", start_after=start)
             if self.policies.load() != current:
                 raise Conflict
+            if valid is not None and not valid():
+                raise Denied
             self.policies.save(
                 Policy(account=current.account, revision=current.revision + 1, grants=allowed)
             )

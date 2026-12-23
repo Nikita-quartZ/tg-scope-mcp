@@ -8,6 +8,8 @@
     <link rel="stylesheet" href="/accounts.css" />
     <script src="/app.js" defer></script>
     <script src="/accounts.js" defer></script>
+    <link rel="stylesheet" href="/clients.css" />
+    <script src="/clients.js" defer></script>
   </head>
   <body>
     <header>
@@ -17,6 +19,9 @@
         </div>
         <span class="mode" id="mode">Подключение</span>
         <div class="right">
+          <button id="clients" hidden title="Клиенты MCP" aria-label="Клиенты MCP">
+            <svg><use href="/icons.svg#settings" /></svg><span>Клиенты MCP</span>
+          </button>
           <div class="sizing">
             <button
               id="scale"
@@ -250,6 +255,37 @@
         </footer>
       </section>
     </main>
+    <dialog id="preferences" aria-labelledby="clientTitle">
+      <div class="row">
+        <h2 id="clientTitle">Клиенты MCP</h2>
+        <button id="clientClose" class="link" aria-label="Закрыть настройки">
+          <svg><use href="/icons.svg#close" /></svg>
+        </button>
+      </div>
+      <p>Эти правила действуют только для TG Scope. Закрытые чаты останутся закрытыми</p>
+      <div class="tabs">
+        <button data-client="codex" aria-pressed="true">Codex</button>
+        <button data-client="claude" aria-pressed="false">Claude Code</button>
+      </div>
+      <div id="rules">
+        <label
+          ><span><b>Список чатов</b><small>Названия разрешённых чатов</small></span
+          ><select id="listing"></select
+        ></label>
+        <label
+          ><span><b>Чтение сообщений</b><small>История, поиск, контекст и обновления</small></span
+          ><select id="reading"></select
+        ></label>
+        <label
+          ><span><b>Изменение доступа</b><small>Только по кнопке владельца в TG Scope</small></span
+          ><select id="changes"></select
+        ></label>
+      </div>
+      <p id="nativeHint"></p>
+      <textarea id="snippet" hidden readonly aria-label="Пример настроек"></textarea>
+      <p id="clientResult" role="status"></p>
+      <button id="clientApply" class="blue" disabled>Сохранить в Codex</button>
+    </dialog>
     <dialog id="modal" aria-labelledby="title">
       <div class="row">
         <h2 id="title"></h2>

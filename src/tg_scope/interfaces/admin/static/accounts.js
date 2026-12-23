@@ -85,6 +85,7 @@ function fields(show, id) {
   for (const input of group.querySelectorAll("input")) input.disabled = !show
 }
 function setup(useWeb = true) {
+  $("#clients").hidden = true
   resetThread()
   generation++
   clearTimeout(timer)
@@ -137,6 +138,7 @@ function setup(useWeb = true) {
 }
 $("#switchMode").onclick = () => setup(!webMode)
 function waitForWeb() {
+  $("#clients").hidden = true
   $("#auth").hidden = false
   $("main").hidden =
     $("#entry").hidden =
@@ -180,6 +182,16 @@ async function choose(key) {
 }
 async function showAccounts(data) {
   accountState = data
+  if (data.clientsOnly) {
+    document.title = "TG Scope · Клиенты MCP"
+    $(".account").hidden = true
+    $("#mode").textContent = "Настройки MCP"
+    $("#clientClose").hidden = true
+    $("#preferences").classList.add("standalone")
+    $("#preferences").show()
+    await selectClient("codex")
+    return
+  }
   if (data.webPending) {
     waitForWeb()
     return
@@ -194,6 +206,7 @@ async function showAccounts(data) {
   $("#qr").removeAttribute("src")
   $("#auth").hidden = true
   $("main").hidden = false
+  $("#clients").hidden = Boolean(data.demo) || typeof selectClient !== "function"
   $("#profiles").hidden = $("#add").hidden = Boolean(data.demo)
   $("#profiles").replaceChildren(
     ...(data.profiles || []).map(
@@ -339,12 +352,14 @@ async function showSample(key) {
     btn.textContent = "Проверить чтение"
   }
 }
-local("status")
-  .then(showAccounts)
-  .catch((e) => {
-    $("#refreshPanel").hidden = false
-    $("#auth").hidden = false
-    $("#entry").hidden = true
-    $("#intro").textContent = "Не удалось открыть локальную панель"
-    errorText(e.message)
-  })
+document.addEventListener("DOMContentLoaded", () =>
+  local("status")
+    .then(showAccounts)
+    .catch((e) => {
+      $("#refreshPanel").hidden = false
+      $("#auth").hidden = false
+      $("#entry").hidden = true
+      $("#intro").textContent = "Не удалось открыть локальную панель"
+      errorText(e.message)
+    }),
+)

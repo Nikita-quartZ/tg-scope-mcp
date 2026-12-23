@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>TG Scope · Подтверждение доступа</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/clients.css" />
+    <script src="/review.js" defer></script>
+  </head>
+  <body class="reviewPage">
+    <main class="reviewBox">
+      <div class="logo">
+        <svg><use href="/icons.svg#logo" /></svg>TG Scope
+      </div>
+      <h1 id="question">Проверяем запрос…</h1>
+      <div id="request" hidden>
+        <div class="target">
+          <span id="firstLabel">Аккаунт</span><b id="profile" dir="auto"></b
+          ><span id="secondLabel">Чат</span><b id="chat" dir="auto"></b>
+        </div>
+        <p id="scope"></p>
+        <p id="effect"></p>
+        <p id="consent">
+          Подтверждай только свой запрос и только если участники согласны на обработку переписки
+        </p>
+        <div class="decisionButtons">
+          <button id="decline">Отклонить</button
+          ><button class="blue" id="approve">Разрешить чтение</button>
+        </div>
+        <p id="time"></p>
+      </div>
+      <p id="outcome" role="status"></p>
+    </main>
+  </body>
+</html>

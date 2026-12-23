@@ -36,6 +36,8 @@ async def test_tools(path, policies):
             tools = (await session.list_tools()).tools
             assert {t.name for t in tools} == {
                 "list_chats",
+                "request_access",
+                "request_client_mode",
                 "history",
                 "context",
                 "updates",

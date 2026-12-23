@@ -49,9 +49,23 @@ class Updates(Model):
     limit: Count = 15
 
 
+class AccessRequest(Model):
+    op: Literal["request_access"] = "request_access"
+    action: Literal["grant", "revoke"]
+    chat: Annotated[str, Field(min_length=1, max_length=100, pattern=r"\S")]
+    profile: Annotated[str, Field(min_length=1, max_length=38, pattern=r"\S")] | None = None
+
+
+class ModeRequest(Model):
+    op: Literal["request_client_mode"] = "request_client_mode"
+    client: Literal["codex", "claude"]
+    group: Literal["listing", "reading"]
+    mode: Literal["ask", "allow", "deny"]
+
+
 type Read = History | Search | Context | Updates
 type Request = ListChats | Read
-type WireRequest = Annotated[Request, Field(discriminator="op")]
+type WireRequest = Annotated[Request | AccessRequest | ModeRequest, Field(discriminator="op")]
 
 
 class Packet(RootModel[WireRequest]):

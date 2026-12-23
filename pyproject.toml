@@ -1,6 +1,6 @@
 [project]
 name = "tg-scope-mcp"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 readme = "README.md"
 authors = [{name = "Nikita-quartZ"}]
@@ -20,6 +20,7 @@ broker = [
     "uvicorn>=0.38,<1",
     "segno>=1.6,<2",
     "playwright>=1.55,<2",
+    "tomlkit>=0.13,<1",
 ]
 
 [project.scripts]
