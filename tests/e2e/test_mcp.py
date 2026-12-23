@@ -58,6 +58,20 @@ async def test_tools(path, policies):
             ]:
                 result = await session.call_tool(tool, {"chat": "product", **args})
                 assert result.structuredContent["messages"]
+            chain = await session.call_tool(
+                "context", {"chat": "product", "mode": "thread", "message_id": 39}
+            )
+            assert [m["role"] for m in chain.structuredContent["messages"]] == [
+                "ancestor",
+                "target",
+                "reply",
+            ]
+            assert chain.structuredContent["messages"][0]["media_type"] == "video"
+            assert not (
+                await session.call_tool(
+                    "context", {"chat": "anna", "mode": "thread", "message_id": 39}
+                )
+            ).structuredContent.get("messages")
             result = await session.call_tool("updates", {"chat": "releases"})
             assert result.structuredContent["next_after_id"] == 40
             denied = await session.call_tool("history", {"chat": "anna"})

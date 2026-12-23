@@ -18,6 +18,7 @@ from pydantic import Field
 from tg_scope.adapters import recognition
 from tg_scope.adapters.storage import private_directory, read_private, write_private
 from tg_scope.application.owner import Owner
+from tg_scope.application.privacy import sensitive
 from tg_scope.application.profiles import Profile, Profiles
 from tg_scope.application.reading import Reading, clean
 from tg_scope.domain.models import (
@@ -349,8 +350,6 @@ class WebSource:
             return await self._messages(chat, request)
 
     async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
-        from tg_scope.application.privacy import sensitive
-
         async with self.lock:
             rows = await self._messages(chat, History(chat=chat.key))
             matches = [row for row in rows if row.id == message_id and row.peer_id == chat.peer_id]
@@ -462,16 +461,29 @@ class WebSource:
             if (!visible[0].contains(node) || !node.getClientRects().length || node.matches('.is-protected,.is-ephemeral')||node.querySelector('.ephemeral-header,.one-time-media')) continue;
             const id=Number(node.dataset.messageId);
             if(!Number.isSafeInteger(id)||id<=0||id>2147483647)continue;
-            const body=node.querySelector('.text-content')||node.querySelector('.message-text,.MessageText,[data-testid="message-text"]');
+            const embedded='.EmbeddedMessage,[data-testid="embedded-message"]';
+            const replies = node.querySelectorAll(embedded);
+            const quoted = replies.length===1 ? replies[0] : null;
+            const ownPart = sel => [...node.querySelectorAll(sel)].find(n=>!n.closest(embedded));
+            const has_reply = !!replies.length || node.classList.contains('has-reply') || !!node.dataset.replyToMessageId;
+            const sourcePeer = node.dataset.replyToPeerId || quoted?.dataset.replyToPeerId;
+            const local = (!sourcePeer || sourcePeer===peer) && replies.length<=1 &&
+              !quoted?.querySelector('.embedded-sender-chat,.embedded-chat-icon,.embedded-origin-icon,.embedded-forward-sender-wrapper,.spoiler');
+            const original = local ? (node.dataset.replyToMessageId || quoted?.dataset.replyToMessageId) : null;
+            const reply_to = original && /^[1-9][0-9]*$/.test(original) && Number(original)<id ? Number(original) : null;
+            const citation=local ? quoted?.querySelector('.embedded-text-wrapper') : null;
+            const hint=citation?.innerText?.trim().slice(0,1024)||'';
+            const author=local ? quoted?.querySelector('.embedded-sender')?.innerText?.trim()||'' : '';
+            const body=ownPart('.text-content')||ownPart('.message-text,.MessageText,[data-testid="message-text"]');
             const clone=body?.cloneNode(true);
-            clone?.querySelectorAll('.MessageMeta,.message-meta,[data-testid="message-meta"],.Reactions,.spoiler,script,style').forEach(x=>x.remove());
+            clone?.querySelectorAll('.EmbeddedMessage,[data-testid="embedded-message"],.MessageMeta,.message-meta,[data-testid="message-meta"],.Reactions,.spoiler,script,style').forEach(x=>x.remove());
             clone?.querySelectorAll('br').forEach(x=>x.replaceWith(String.fromCharCode(10)));
             clone?.querySelectorAll('img.emoji,img.custom-emoji').forEach(x=>x.replaceWith(x.alt||''));
             const mine=node.classList.contains('own');
             const group=node.closest('.sender-group-container');
-            const sender=node.querySelector('.message-title-name,.sender-title,.message-title .fullName')?.innerText
+            const sender=ownPart('.message-title-name,.sender-title,.message-title .fullName')?.innerText
                 ||group?.querySelector('.message-title-name,.sender-title')?.innerText||'';
-            const date=node.querySelector('.message-time,.MessageMeta .time,time')?.innerText||'';
+            const date=ownPart('.message-time,.MessageMeta .time,time')?.innerText||'';
             const day=node.closest('.MessageList .message-date-group,.MessageList .MessageListItem-group,.MessageList .message-group-date')?.querySelector('.sticky-date-text,.sticky-date,.date,.message-date')?.innerText||'';
             const media=[['.RoundVideo,.round-video-host','round'],
               ['.voice-duration,.waveform-wrapper,.Voice,.voice-message','voice'],
@@ -479,11 +491,13 @@ class WebSource:
               ['.Video,.media-inner video,.media-inner .message-media-duration,.media-inner.dark .icon-play','video'],
               ['.Photo,.media-inner img,.media-inner canvas','photo'],
               ['.Document','document'],['.Audio','audio'],['.media-inner','other']]
-              .find(([selector])=>node.querySelector(selector));
-            const time=node.querySelector('.voice-duration,.message-media-duration,.Audio .duration')?.innerText||'';
+              .find(([selector])=>ownPart(selector));
+            const time=ownPart('.voice-duration,.message-media-duration,.Audio .duration')?.innerText||'';
             const parts=time.match(/[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?/g)?.pop()?.split(':');
             const duration=parts?.reduce((t,n)=>t*60+Number(n),0);
-            result.push({id,mine,sender,date,day,text:clone?.textContent?.trim()||'',
+            result.push({id,mine,sender,date,day,has_reply,reply_to,
+               hint:!original && !sourcePeer ? hint:'',author,quote:quoted?.classList.contains('is-quote')?hint:'',
+               text:clone?.textContent?.trim()||'',
                duration:duration && duration<86400?duration:null,media_type:media?.[1]||null,attachment:!!media});
           }
           return result;
@@ -493,17 +507,45 @@ class WebSource:
         await self.ensure()
         if data is None:
             raise Denied
+        # В Telegram Web часто есть только фрагмент текста. Не переходим по ссылке
+        # из цитаты и не загружаем другие диалоги. Учитываем весь текущий список до поиска
+        for item in data:
+            if not item["sender"]:
+                item["sender"] = (
+                    "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
+                )
         results = []
         for item in data:
+            author = item.pop("author")
+            hint = " ".join(item.pop("hint").split())
             if (
                 isinstance(request, Search)
                 and request.query.casefold() not in item["text"].casefold()
             ):
                 continue
-            if not item["sender"]:
-                item["sender"] = (
-                    "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
-                )
+            if (
+                item["has_reply"]
+                and not item["reply_to"]
+                and author
+                and len(hint) >= 4
+                and not sensitive(hint)
+            ):
+                candidates = []
+                for other in data:
+                    if (
+                        other["id"] >= item["id"]
+                        or author != other["sender"]
+                        or author == "Без имени"
+                    ):
+                        continue
+                    text = " ".join(other["text"].split())
+                    if text == hint or (item["quote"] and len(hint) >= 8 and hint in text):
+                        candidates.append(other)
+                if len(candidates) == 1 and not sensitive(candidates[0]["text"]):
+                    item["reply_to"] = candidates[0]["id"]
+                    item["reply_match"] = "preview"
+            if item["reply_to"] is None:
+                item["quote"] = ""
             results.append(Message(peer_id=chat.peer_id, **item))
         return results
 

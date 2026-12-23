@@ -3,6 +3,7 @@ from unicodedata import category
 
 from tg_scope.application.ports import Policies, Reader, RecordingSource
 from tg_scope.application.privacy import HIDDEN, safe_label, sensitive
+from tg_scope.application.replies import index_rows, parent_id, preview, supplement, thread
 from tg_scope.domain.models import Context, Denied, ListChats, ReadMedia, Request, Search, Updates
 
 
@@ -43,16 +44,19 @@ class Reading:
             )
         if not grant or action.op not in grant.operations:
             raise Denied
+        if isinstance(action, Context) and action.mode == "thread" and grant.rights != "read":
+            raise Denied
         if isinstance(action, Updates):
             action = action.model_copy(
                 update={"after_id": max(action.after_id, grant.start_after or 0)}
             )
         rows = await self.source.fetch(grant.chat, action)
         # Отзыв применяется даже к запросам, которые уже ждут ответа Telegram
-        if self.policies.load() != policy or any(m.peer_id != grant.chat.peer_id for m in rows):
+        if self.policies.load() != policy:
             raise Denied
 
-        items = sorted({m.id: m for m in rows}.values(), key=lambda m: m.id)
+        index = index_rows(grant.chat, rows)
+        items = sorted(index.values(), key=lambda m: m.id)
         hidden = {m.id for m in items if sensitive(m.text)}
         # Не подтверждаем совпадения внутри скрытого текста даже через результаты поиска
         if isinstance(action, Search):
@@ -61,6 +65,12 @@ class Reading:
         if isinstance(action, Updates):
             items = [m for m in items if m.id > action.after_id][: action.limit]
             result["next_after_id"] = items[-1].id if items else action.after_id
+        elif isinstance(action, Context) and action.mode == "thread":
+            items, meta = await thread(
+                self.source, grant.chat, action, index, lambda: self.policies.load() == policy
+            )
+            result.update(meta)
+            hidden = {m.id for m in items if sensitive(m.text)}
         elif isinstance(action, Context):
             target = [m for m in items if m.id == action.message_id]
             left = [m for m in items if m.id < action.message_id][-action.radius :]
@@ -71,6 +81,21 @@ class Reading:
             items = items[-action.limit :][::-1]
             result["next_before_id"] = items[-1].id if len(items) == action.limit else None
 
+        visible = {m.id: m for m in items}
+        if (
+            grant.rights == "read"
+            and not isinstance(action, Updates)
+            and not (isinstance(action, Context) and action.mode == "thread")
+        ):
+            # Загружаем оригиналы одной пачкой. Для обновлений не раскрываем содержимое
+            # до выданной границы, для цепочки соблюдаем выбранную глубину
+            originals = {ident for m in items if m.id not in hidden and (ident := parent_id(m))}
+            await supplement(
+                self.source, grant.chat, index, originals, lambda: self.policies.load() == policy
+            )
+            visible = index
+        if self.policies.load() != policy:
+            raise Denied
         result["messages"] = [
             {"id": m.id, "text": HIDDEN, "redacted": True}
             if m.id in hidden
@@ -82,10 +107,26 @@ class Reading:
                 "text": clean(m.text, 1600),
                 "redacted": False,
                 "truncated": m.truncated or len(m.text) > 1600,
-                "reply_to": m.reply_to,
+                "reply_to": parent_id(m),
+                **(
+                    {"reply": peek}
+                    if grant.rights == "read" and (peek := preview(m, visible))
+                    else {}
+                ),
                 "attachment": m.attachment,
                 **({"media_type": m.media_type, "duration": m.duration} if m.media_type else {}),
             }
             for m in items
         ]
+        if isinstance(action, Context) and action.mode == "thread":
+            for obj in result["messages"]:
+                if not obj["redacted"]:
+                    ident = obj["id"]
+                    obj["role"] = (
+                        "target"
+                        if ident == action.message_id
+                        else "ancestor"
+                        if ident < action.message_id
+                        else "reply"
+                    )
         return result

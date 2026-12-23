@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import NAMESPACE_OID, uuid5
 
 from telethon import TelegramClient, errors, types, utils
@@ -104,6 +104,9 @@ def message(row: Any, chat: Chat) -> Message:
     name = name or getattr(sender, "title", None) or "Без имени"
     reply = getattr(row, "reply_to", None)
     external = getattr(reply, "reply_to_peer_id", None)
+    parent = getattr(reply, "reply_to_msg_id", None)
+    local_reply = not external or utils.get_peer_id(external) == chat.peer_id
+    linked = bool(local_reply and type(parent) is int and 0 < parent < row.id)
     text = row.message or ""
     media_type: MediaType | None = None
     if row.media:
@@ -119,8 +122,6 @@ def message(row: Any, chat: Chat) -> Message:
             ("document", "document"),
         ):
             if getattr(row, attr, None):
-                from typing import cast
-
                 media_type = cast(MediaType, label)
                 break
     duration = getattr(getattr(row, "file", None), "duration", None)
@@ -131,7 +132,9 @@ def message(row: Any, chat: Chat) -> Message:
         mine=bool(row.out),
         date=row.date.astimezone(UTC).isoformat(),
         text=text,
-        reply_to=None if external else getattr(reply, "reply_to_msg_id", None),
+        reply_to=parent if linked else None,
+        has_reply=bool(reply),
+        quote=(getattr(reply, "quote_text", None) or "") if linked else "",
         attachment=bool(row.media),
         media_type=media_type,
         duration=int(duration)
@@ -226,9 +229,33 @@ class Telegram:
         except errors.FloodWaitError:
             raise Busy from None
 
+    async def by_ids(self, chat: Chat, ids: list[int]) -> list[Message]:
+        if not ids or len(ids) > 25 or any(i <= 0 for i in ids):
+            raise Denied
+        try:
+            rows = await self.client.get_messages(peer(chat), ids=ids)
+        except errors.FloodWaitError:
+            raise Busy from None
+        found = [row for row in rows if row is not None]
+        if any(row.id not in ids for row in found):
+            raise Denied
+        return self._checked(chat, found)
+
     async def fetch(self, chat: Chat, request: Read) -> list[Message]:
         entity = peer(chat)
         try:
+            if isinstance(request, Context) and request.mode == "thread":
+                target = await self.by_ids(chat, [request.message_id])
+                if not target or target[0].truncated:
+                    return []
+                # Читаем окно следующих сообщений даже в личных чатах без API обсуждений
+                following = await self.client.get_messages(
+                    entity,
+                    min_id=max(request.message_id, request.after_id),
+                    limit=101,
+                    reverse=True,
+                )
+                return target + self._checked(chat, following)
             if isinstance(request, Context):
                 # Запрашиваем обе стороны отдельно, даже когда в нумерации есть пропуски
                 old = await self.client.get_messages(
@@ -251,11 +278,19 @@ class Telegram:
                 )
         except errors.FloodWaitError:
             raise Busy from None
+        return self._checked(chat, rows)
+
+    @staticmethod
+    def _checked(chat: Chat, rows: list[Any]) -> list[Message]:
         result = []
         for row in rows:
             if row.chat_id != chat.peer_id:
                 raise Denied
-            if getattr(row, "ttl_period", None) or getattr(row, "noforwards", False):
+            if (
+                getattr(row, "ttl_period", None)
+                or getattr(row, "noforwards", False)
+                or getattr(getattr(row, "media", None), "ttl_seconds", None)
+            ):
                 # Сохраняем курсор, не выдавая содержимое защищённого сообщения
                 result.append(
                     Message(

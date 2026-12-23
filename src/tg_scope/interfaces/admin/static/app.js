@@ -507,6 +507,8 @@ let threadKey,
 function resetThread() {
   threadKey = undefined
   threadGeneration++
+  $("#returnReply").hidden = true
+  $("#returnReply").onclick = null
   $("#peer").replaceChildren()
   $("#messages").replaceChildren()
   $("#refreshThread").hidden = true
@@ -689,6 +691,124 @@ function mediaCard(m, chat, valid) {
   }
   return box
 }
+function replyNavigation(all, valid) {
+  const messages = new Map(all.map((m) => [m.id, m]))
+  const children = new Map()
+  const history = []
+  const back = $("#returnReply")
+  for (const row of all) {
+    if (!row.reply || !messages.has(row.reply) || row.reply_preview?.status !== "available")
+      continue
+    if (!children.has(row.reply)) children.set(row.reply, [])
+    children.get(row.reply).push(row)
+  }
+  const move = (target, origin) => {
+    if (!valid()) return
+    const bubble = $("#messages").querySelector('[data-mid="' + target + '"]')
+    if (!bubble) return
+    if (origin) history.push(origin)
+    back.hidden = history.length === 0
+    back.lastElementChild.textContent =
+      history.length && history.at(-1) > target ? "К ответу" : "Назад"
+    const feed = $("#messages")
+    feed.querySelector(".highlighted")?.classList.remove("highlighted")
+    bubble.focus({ preventScroll: true })
+    bubble.scrollIntoView({
+      block: "center",
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    })
+    bubble.classList.add("highlighted")
+    setTimeout(() => bubble.classList.remove("highlighted"), 1900)
+  }
+  back.onclick = () => move(history.pop())
+  const label = (m, media) => {
+    if (!media) return m.text || "Вложение"
+    const name = media[0] + (m.duration ? " · " + mediaDuration(m.duration) : "")
+    return m.text ? name + "  ·  " + m.text : name
+  }
+  function quote(m) {
+    const q = m.reply_preview
+    if (!q) return null
+    const available = q.status === "available"
+    const linked = available && messages.has(q.id)
+    const card = element(available ? "button" : "div", "quote")
+    const media = Object.hasOwn(mediaNames, q.media_type) ? mediaNames[q.media_type] : null
+    const title = available ? (q.mine ? "Вы" : q.sender) : "Ответ на сообщение"
+    const brief = available
+      ? label(q, media)
+      : q.status === "redacted"
+        ? "Цитата скрыта"
+        : "Оригинал недоступен"
+    const body = element("span", "quoteText")
+    const name = element("b", "", title)
+    if (q.match === "preview") name.append(element("small", "", "По тексту"))
+    if (available && !linked) name.append(element("small", "", "Вне ленты"))
+    body.append(name, element("span", "quoteLine", brief))
+    if (media) card.append(icon(media[1]))
+    card.append(body)
+    if (!available) {
+      card.classList.add("unavailable")
+      return card
+    }
+    if (linked) {
+      card.append(icon("reply"))
+      card.title = "Перейти к сообщению"
+      card.setAttribute("aria-label", "Перейти к сообщению · " + title + " · " + brief)
+      card.onclick = () => move(q.id, m.id)
+    } else {
+      card.append(icon("down"))
+      card.title = "Развернуть цитату"
+      card.setAttribute("aria-expanded", "false")
+      card.onclick = () =>
+        card.setAttribute("aria-expanded", String(card.getAttribute("aria-expanded") !== "true"))
+    }
+    return card
+  }
+  function links(m, bubble) {
+    const replies = children.get(m.id)
+    if (!replies) return
+    const n = replies.length
+    const count =
+      n +
+      " " +
+      (n > 10 && n < 15
+        ? "ответов"
+        : n % 10 === 1
+          ? "ответ"
+          : n % 10 >= 2 && n % 10 <= 4
+            ? "ответа"
+            : "ответов")
+    const button = element("button", "replyCount", count)
+    button.title = "Ответы в этой ленте"
+    button.prepend(icon("bubble"))
+    bubble.append(button)
+    if (n === 1) {
+      button.onclick = () => move(replies[0].id, m.id)
+      return
+    }
+    button.append(icon("down"))
+    button.setAttribute("aria-expanded", "false")
+    const list = element("div", "replyList")
+    list.hidden = true
+    for (const child of replies) {
+      const item = element("button", "")
+      item.append(
+        element("b", "", child.mine ? "Вы" : child.sender),
+        element("span", "", label(child, mediaNames[child.media_type])),
+        element("small", "", messageClock(child.date)),
+      )
+      item.onclick = () => move(child.id, m.id)
+      list.append(item)
+    }
+    button.onclick = () => {
+      list.hidden = !list.hidden
+      button.setAttribute("aria-expanded", String(!list.hidden))
+      if (!list.hidden) list.scrollIntoView({ block: "nearest" })
+    }
+    bubble.append(list)
+  }
+  return { quote, links }
+}
 async function loadThread() {
   const key = selected,
     profile = activeProfile,
@@ -700,6 +820,8 @@ async function loadThread() {
     selected === key &&
     !$("main").hidden
   const feed = $("#messages")
+  $("#returnReply").hidden = true
+  $("#returnReply").onclick = null
   $("#refreshThread").hidden = false
   $("#refreshThread").disabled = true
   feed.replaceChildren(element("p", "loading", "Загружаем сообщения…"))
@@ -712,7 +834,7 @@ async function loadThread() {
     const rows = document.createDocumentFragment()
     const chat = state.chats.find((c) => c.key === key)
     const all = result.messages
-    const byId = new Map(all.filter((x) => x.id).map((x) => [x.id, x]))
+    const replies = replyNavigation(all, valid)
     let day = ""
     for (const [index, m] of all.entries()) {
       const when = messageDay(m)
@@ -742,15 +864,10 @@ async function loadThread() {
         "bubble" + (m.mine ? " own" : "") + (next ? " grouped" : ""),
       )
       if (group && !previous) bubble.append(element("b", "author t" + tone(author), author))
-      const reply = byId.get(m.reply)
-      if (reply) {
-        const quote = element("div", "quote")
-        quote.append(
-          element("b", "", reply.mine ? "Вы" : reply.sender),
-          element("span", "", reply.text || "Вложение"),
-        )
-        bubble.append(quote)
-      }
+      bubble.dataset.mid = m.id
+      bubble.tabIndex = -1
+      const quote = replies.quote(m)
+      if (quote) bubble.append(quote)
       if (m.attachment) bubble.append(mediaCard(m, key, valid))
       const body = element("p", "", m.text || (m.attachment ? "" : "Текст недоступен"))
       body.dir = "auto"
@@ -758,6 +875,7 @@ async function loadThread() {
       const stamp = element("time", "", messageClock(m.date))
       body.append(stamp)
       bubble.append(body)
+      replies.links(m, bubble)
       line.append(bubble)
       rows.append(line)
     }

@@ -46,7 +46,7 @@ async def test_browser(tmp_path):
     policies.save(example())
     async with website(policies) as url, async_playwright() as p:
         browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
-        page = await browser.new_page(viewport={"width": 1320, "height": 900})
+        page = await browser.new_page(viewport={"width": 1320, "height": 1040})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.goto(url)
@@ -729,4 +729,110 @@ async def test_web_late_messages_and_previews_stay_in_panel(tmp_path):
             (tmp_path / "selection.json").read_text(),
         ):
             assert "Превью сообщения" not in str(payload) and "data:image" not in str(payload)
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Проверка навигации в браузере")
+async def test_quote_nav_and_back(policies):
+    async with website(policies) as url, async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page(
+            viewport={"width": 1320, "height": 1040}, reduced_motion="reduce"
+        )
+        page.set_default_timeout(4500)
+        await page.goto(url)
+        await expect(page.locator('[data-mid="34"] .quoteLine')).to_have_text(
+            "Фото  ·  два скриншота", use_inner_text=True
+        )
+        await page.locator('[data-mid="40"] .quote').click()
+        await expect(page.locator('[data-mid="39"]')).to_be_focused()
+        await page.locator('[data-mid="39"] .quote').press("Enter")
+        await expect(page.locator('[data-mid="37"]')).to_be_focused()
+        back = page.locator("#returnReply")
+        await back.click()
+        await expect(page.locator('[data-mid="39"]')).to_be_focused()
+        await back.click()
+        await expect(page.locator('[data-mid="40"]')).to_be_focused()
+        await expect(back).to_be_hidden()
+        await page.locator('[data-mid="37"] .replyCount').click()
+        choices = page.locator('[data-mid="37"] .replyList button')
+        await expect(choices).to_have_count(2)
+        if os.getenv("REPLY_SCREENSHOT"):
+            await expect(page.locator(".highlighted")).to_have_count(0)
+            await page.locator("#messages").evaluate("e=>e.scrollTop=e.scrollHeight")
+            await page.mouse.move(3, 3)
+            await page.screenshot(path=os.environ["REPLY_SCREENSHOT"])
+        await choices.first.click()
+        await expect(page.locator('[data-mid="38"]')).to_be_focused()
+        await page.locator(".chat").nth(1).click()
+        await expect(back).to_be_hidden()
+        await expect(page.locator('[data-mid="40"]')).to_have_count(1)
+        await page.set_viewport_size({"width": 390, "height": 740})
+        await page.locator('[data-mid="40"] .quote').click()
+        await expect(back).to_be_visible()
+        assert await page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Проверка разметки Telegram Web")
+async def test_web_replies_never_treat_quoted_text_as_body():
+    from tg_scope.adapters.web import URL, LiveRights, WebLink, WebSource
+    from tg_scope.domain.models import Chat, History, Search
+
+    def embedded(name, text, extra=""):
+        return f'<div class="EmbeddedMessage" data-testid="embedded-message"><div class="message-text"><p class="embedded-text-wrapper">{text}</p><span class="embedded-sender">{name}</span>{extra}</div></div>'
+
+    def entry(mid, body, reply="", attrs=""):
+        return f'<div class="Message" data-message-id="{mid}" {attrs}><span class="message-title-name">Тест</span>{reply}<div class="text-content">{body}</div></div>'
+
+    html = WEB_PAGE.replace(
+        '<div class="MessageList">',
+        '<div class="MessageList">'
+        + entry(210, "Встреча в офисе")
+        + entry(
+            211,
+            "Да",
+            embedded("Тест", "Встреча в офисе", '<span class="voice-duration">0:22</span>'),
+        )
+        + entry(212, "Встреча в офисе")
+        + entry(213, "Другой ответ", embedded("Тест", "Встреча в офисе"))
+        + entry(
+            214,
+            "",
+            embedded(
+                "Тест", "Закрытый фрагмент", '<span class="embedded-sender-chat">Другой чат</span>'
+            ),
+            'data-reply-to-message-id="210"',
+        )
+        + entry(
+            215,
+            "Связанный ответ",
+            embedded("Тест", "Встреча в офисе"),
+            'data-reply-to-message-id="210"',
+        )
+        + entry(
+            216,
+            "Подмена",
+            embedded("Тест", "Встреча в офисе"),
+            'data-reply-to-message-id="210" data-reply-to-peer-id="-10"',
+        ),
+    )
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        tab = await browser.new_page()
+        await tab.route(
+            "**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=html)
+        )
+        await tab.goto(URL)
+        link = WebLink(key="e" * 24, label="Демо")
+        src = WebSource(tab, link, LiveRights(link))
+        chat = Chat(key=src.key(-42), peer_id=-42, kind="group", title="Проект")
+        rows = {r.id: r for r in await src.fetch(chat, History(chat=chat.key))}
+        assert rows[211].reply_to == 210 and rows[211].reply_match == "preview"
+        assert not rows[211].attachment and not rows[211].duration
+        assert rows[213].has_reply and rows[213].reply_to is None
+        assert rows[214].text == "" and not rows[214].reply_to
+        assert rows[215].reply_to == 210 and rows[215].reply_match == "id"
+        assert not rows[216].reply_to
+        assert not await src.fetch(chat, Search(chat=chat.key, query="Закрытый"))
         await browser.close()

@@ -40,6 +40,14 @@ class Context(Model):
     chat: Key
     message_id: Positive
     radius: Annotated[int, Field(ge=1, le=10)] = 4
+    mode: Literal["nearby", "thread"] = "nearby"
+    after_id: Position = 0
+
+    @model_validator(mode="after")
+    def cursor_for_thread(self) -> "Context":
+        if self.after_id and (self.mode != "thread" or self.after_id < self.message_id):
+            raise ValueError("Курсор должен относиться к ответам после сообщения")
+        return self
 
 
 class Updates(Model):
@@ -155,6 +163,9 @@ class Message(Model):
     mine: bool
     text: str
     reply_to: Positive | None = None
+    has_reply: bool = False
+    reply_match: Literal["id", "preview"] = "id"
+    quote: str = Field(default="", exclude=True)
     day: str = Field(default="", exclude=True)
     media_type: MediaType | None = None
     duration: Annotated[int, Field(ge=0, le=86400)] | None = None

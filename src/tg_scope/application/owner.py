@@ -6,6 +6,7 @@ from pydantic import Field
 
 from tg_scope.application.ports import Catalogue, Policies
 from tg_scope.application.reading import clean
+from tg_scope.application.replies import index_rows, parent_id, preview, supplement
 from tg_scope.domain.models import (
     Card,
     Chat,
@@ -56,7 +57,16 @@ class Owner:
         messages = await self.catalogue.fetch(chat, query)
         if self.chats.get(request.chat) != chat or any(m.peer_id != chat.peer_id for m in messages):
             raise Denied
-        rows = sorted({m.id: m for m in messages}.values(), key=lambda m: m.id)[-query.limit :]
+        index = index_rows(chat, messages)
+        rows = sorted(index.values(), key=lambda m: m.id)[-query.limit :]
+        await supplement(
+            self.catalogue,
+            chat,
+            index,
+            {ident for m in rows if (ident := parent_id(m))},
+            lambda: self.chats.get(request.chat) == chat,
+        )
+
         return {
             "chat": chat.key,
             "messages": [
@@ -69,7 +79,8 @@ class Owner:
                     "media_type": m.media_type,
                     "duration": m.duration,
                     "id": m.id,
-                    "reply": m.reply_to,
+                    "reply": parent_id(m),
+                    "reply_preview": preview(m, index),
                     "day": clean(m.day, 64),
                     "truncated": m.truncated or len(m.text) > 4096,
                 }

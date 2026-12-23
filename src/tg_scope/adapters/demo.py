@@ -120,7 +120,11 @@ class Demo:
                 continue
             if isinstance(request, Updates) and i <= request.after_id:
                 continue
-            if isinstance(request, Context) and abs(i - request.message_id) > request.radius:
+            if (
+                isinstance(request, Context)
+                and request.mode == "nearby"
+                and abs(i - request.message_id) > request.radius
+            ):
                 continue
             media = EXAMPLES.get(i)
             rows.append(
@@ -134,7 +138,18 @@ class Demo:
                     media_type=media[0] if media else None,
                     duration=media[1] if media else None,
                     attachment=bool(media),
-                    reply_to={12: 11, 20: 18, 29: 28, 34: 32, 36: 35}.get(i),
+                    reply_to={
+                        12: 11,
+                        20: 18,
+                        29: 28,
+                        32: 25,
+                        34: 32,
+                        36: 35,
+                        38: 37,
+                        39: 37,
+                        40: 39,
+                    }.get(i),
+                    quote="два скриншота" if i == 34 else "",
                 )
             )
         return rows
