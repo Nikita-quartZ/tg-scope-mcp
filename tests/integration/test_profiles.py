@@ -222,6 +222,7 @@ async def test_missing_profile_and_colliding_keys(tmp_path, fake_telegram):
         await profile.owner.change(
             Change(revision=0, grants={first.key: ["history"]}, confirmed=True)
         )
+    assert (await auth.profiles.run(ListChats()))["chats"] == []
     with pytest.raises(Denied):
         await auth.profiles.run(History(chat=first.key))
     await auth.close()

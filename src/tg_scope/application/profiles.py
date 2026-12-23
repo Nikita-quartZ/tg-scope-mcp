@@ -1,5 +1,6 @@
 """Маршрутизация по ключу чата, независимо от выбранной вкладки владельца."""
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,8 +40,11 @@ class Profiles:
             for profile in self.items.values():
                 listing = await profile.reading.run(action)
                 rows.extend({**row, "profile": profile.label} for row in listing["chats"])
-            return {"chats": rows}
-        matches = [p for p in self.items.values() if action.chat in p.owner.policies.load().grants]
+            occurrences = Counter(row["chat"] for row in rows)
+            return {"chats": [row for row in rows if occurrences[row["chat"]] == 1]}
+        matches = [
+            p for p in self.items.values() if action.chat in p.reading.policies.load().grants
+        ]
         if len(matches) != 1:
             raise Denied
         profile = matches[0]

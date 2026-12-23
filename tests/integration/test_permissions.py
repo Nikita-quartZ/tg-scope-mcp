@@ -58,3 +58,50 @@ async def test_local_only_owner(policies):
         data["confirmed"] = True
         assert (await client.post("/api/save", headers=good, json=data)).status_code == 200
         assert (await client.post("/api/save", headers=good, json=data)).status_code == 409
+
+
+async def test_panel_recovery(policies, monkeypatch):
+    from tg_scope.interfaces.admin import http
+
+    clock = [0.0]
+    monkeypatch.setattr(http, "monotonic", lambda: clock[0])
+    urls = []
+
+    def browser(url):
+        urls.append(url)
+        return True
+
+    monkeypatch.setattr(http.webbrowser, "open", browser)
+    app = application(Owner(Demo(), policies, True), "127.0.0.1:9002", "current")
+    origin = "http://127.0.0.1:9002"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+        valid = {"origin": origin, "authorization": "Bearer current"}
+        assert (await client.post("/api/refresh", headers=valid, json={})).json() == {
+            "reload": True
+        }
+        clock[0] = 1801
+        assert (await client.post("/api/status", headers=valid, json={})).status_code == 410
+        for headers in [
+            {},
+            valid | {"origin": "https://example.org"},
+            valid | {"sec-fetch-site": "cross-site"},
+        ]:
+            assert (await client.post("/api/refresh", headers=headers, json={})).status_code == 403
+        assert not urls
+        response = await client.post("/api/refresh", headers=valid, json={})
+        assert response.status_code == 204 and not response.content
+        fresh = urls[0].split("#")[1]
+        assert fresh != "current" and fresh not in str(response.headers)
+        assert (await client.post("/api/refresh", headers=valid, json={})).status_code == 429
+        assert (await client.post("/api/view", headers=valid, json={})).status_code == 403
+        new = valid | {"authorization": "Bearer " + fresh}
+        assert (await client.post("/api/view", headers=new, json={})).status_code == 200
+
+
+async def test_browser_launch_failure(policies, monkeypatch):
+    monkeypatch.setattr("tg_scope.interfaces.admin.http.webbrowser.open", lambda url: False)
+    app = application(Owner(Demo(), policies, True), "127.0.0.1:9002", "current")
+    origin = "http://127.0.0.1:9002"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+        response = await client.post("/api/refresh", headers={"origin": origin}, json={})
+        assert response.status_code == 503 and not response.content

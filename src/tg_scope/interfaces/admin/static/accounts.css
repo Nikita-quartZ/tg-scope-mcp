@@ -119,3 +119,10 @@
     padding: 0 8px;
   }
 }
+
+#refreshPanel {
+  margin: 14px 0;
+}
+#notice + #refreshPanel {
+  margin: 0 0 16px;
+}

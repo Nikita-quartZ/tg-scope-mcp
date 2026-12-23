@@ -48,6 +48,12 @@ async def test_browser(tmp_path):
         await page.goto(url)
         await expect(page.locator(".chat")).to_have_count(9)
         assert "#" not in page.url
+        await page.reload()
+        await expect(page.locator(".chat")).to_have_count(9)
+        empty = await browser.new_page()
+        await empty.goto(page.url)
+        await expect(empty.locator("#authError")).to_contain_text("не авторизована")
+        await empty.close()
         if os.getenv("PANEL_SCREENSHOT"):
             await page.screenshot(path=os.environ["PANEL_SCREENSHOT"], full_page=True)
         await page.locator("#allowed").click()
@@ -87,6 +93,8 @@ async def test_accounts_browser(tmp_path):
         page.set_default_timeout(8000)
         await page.goto(url)
         await expect(page.locator("#appHash")).to_be_visible()
+        await page.reload()
+        await expect(page.locator("#appHash")).to_be_visible()
         if os.getenv("LOGIN_SCREENSHOT"):
             await page.screenshot(path=os.environ["LOGIN_SCREENSHOT"], full_page=True)
         await page.locator("#appId").fill("123")
@@ -110,5 +118,33 @@ async def test_accounts_browser(tmp_path):
         await expect(page.locator("#right-history")).not_to_be_checked()
         await page.locator("#profiles").select_option(index=0)
         await expect(page.locator("#right-history")).to_be_checked()
+        await browser.close()
+    await accounts.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_refresh_button(tmp_path, monkeypatch):
+    urls = []
+
+    def capture(url):
+        urls.append(url)
+        return True
+
+    monkeypatch.setattr("tg_scope.interfaces.admin.http.webbrowser.open", capture)
+    accounts = Accounts(tmp_path)
+    async with website(accounts) as url, async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page()
+        page.set_default_timeout(5000)
+        await page.goto(url.split("#")[0])
+        await expect(page.locator("#authError")).to_contain_text("не авторизована")
+        await page.get_by_role("button", name="Обновить", exact=True).click()
+        await expect(page.locator("#authError")).to_contain_text("Открыли новую вкладку")
+        assert len(urls) == 1 and urls[0] != url
+        new = await browser.new_page()
+        await new.goto(urls[0])
+        await expect(new.locator("#appHash")).to_be_visible()
+        await new.reload()
+        await expect(new.locator("#appHash")).to_be_visible()
         await browser.close()
     await accounts.close()

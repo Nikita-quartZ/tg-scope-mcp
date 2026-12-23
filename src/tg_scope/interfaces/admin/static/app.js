@@ -1,7 +1,16 @@
 "use strict"
 const $ = (selector) => document.querySelector(selector)
-const token = location.hash.slice(1)
-history.replaceState(null, "", "/")
+const token = (() => {
+  const launchKey = location.hash.slice(1)
+  try {
+    if (launchKey) sessionStorage.setItem("tg-scope-tab", launchKey)
+    const key = launchKey || sessionStorage.getItem("tg-scope-tab") || ""
+    if (key) history.replaceState(null, "", "/")
+    return key
+  } catch {
+    return launchKey
+  }
+})()
 const permissions = {
   history: ["История сообщений", "Читать переписку с самого начала, по 25 сообщений за запрос"],
   search: ["Поиск по тексту", "Находить сообщения за всё время по словам и фразам"],
@@ -70,8 +79,7 @@ async function api(method, data = {}) {
       redirect: "error",
     })
     if (response.status === 409) throw Error("Права изменились в другом окне. Обнови чаты")
-    if (response.status === 403)
-      throw Error("Ссылка недействительна или истекла. Перезапусти панель из терминала")
+    checkSession(response)
     if (!response.ok)
       throw Error("Не удалось выполнить запрос. Проверь подключение и повтори попытку")
     state = await response.json()

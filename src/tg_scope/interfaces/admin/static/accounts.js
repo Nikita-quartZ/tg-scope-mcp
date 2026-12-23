@@ -12,6 +12,43 @@ const errors = {
   reconnect: "Вход сохранён. Перезапусти панель для повторного подключения",
   limit: "Telegram временно ограничил запросы. Повтори позже",
 }
+function checkSession(response) {
+  if (![403, 410].includes(response.status)) return
+  const button = $("#refreshPanel")
+  const notice = $("main").hidden ? $("#authError") : $("#notice")
+  notice.after(button)
+  button.hidden = false
+  throw Error(
+    response.status === 410 ? "Срок действия вкладки истёк" : "Эта вкладка не авторизована",
+  )
+}
+$("#refreshPanel").onclick = async () => {
+  const button = $("#refreshPanel")
+  const report = (message, error = false) =>
+    $("main").hidden ? errorText(message) : notify(message, error)
+  button.disabled = true
+  try {
+    const reply = await fetch("/api/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      credentials: "omit",
+      redirect: "error",
+      body: "{}",
+    })
+    if (reply.status === 204) {
+      report("Открыли новую вкладку. Эту можно закрыть")
+      button.hidden = true
+    } else if (reply.status === 200) {
+      location.reload()
+    } else if (reply.status === 429) {
+      report("Подожди 10 секунд и повтори попытку", true)
+    } else throw Error()
+  } catch {
+    report("Нет связи с панелью. Запусти TG Scope.command на Mac", true)
+  } finally {
+    button.disabled = false
+  }
+}
 async function local(route, payload = {}) {
   const response = await fetch("/api/" + route, {
     method: "POST",
@@ -24,8 +61,7 @@ async function local(route, payload = {}) {
     credentials: "omit",
     redirect: "error",
   })
-  if (response.status === 403)
-    throw Error("Открой TG Scope.command заново. Срок действия ссылки истёк")
+  checkSession(response)
   if (response.status === 422)
     throw Error(errors[(await response.json()).error] || "Не удалось войти")
   if (response.status === 400) throw Error("Проверь заполненные поля и настройки доступа")
@@ -215,6 +251,7 @@ async function showSample(key, right) {
 local("status")
   .then(showAccounts)
   .catch((e) => {
+    $("#refreshPanel").hidden = false
     $("#auth").hidden = false
     $("#entry").hidden = true
     $("#intro").textContent = "Не удалось открыть локальную панель"
