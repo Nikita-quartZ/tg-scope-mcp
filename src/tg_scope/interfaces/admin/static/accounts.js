@@ -1,9 +1,16 @@
 "use strict"
-let activeProfile = "",
+let webMode = true,
+  activeProfile = "",
   accountState,
   timer,
   generation = 0
 const errors = {
+  browser:
+    "Не удалось открыть Telegram Web. Проверь, установлен ли Google Chrome, и повтори попытку",
+  closed: "Окно Telegram закрыто. Нажми «Назад», чтобы повторить вход",
+  pending: "Вход уже начат. Подтверди его в Chrome",
+  expired: "Не удалось восстановить вход в Telegram Web. Подключи аккаунт заново",
+  origin: "Ожидалось официальное окно Telegram Web",
   label: "Выбери другое название аккаунта",
   api: "Telegram отклонил ключи. Проверь API ID и API hash",
   unlock: "Неверный пароль хранилища или повреждён файл",
@@ -77,7 +84,7 @@ function fields(show, id) {
   group.hidden = !show
   for (const input of group.querySelectorAll("input")) input.disabled = !show
 }
-function setup() {
+function setup(useWeb = true) {
   generation++
   clearTimeout(timer)
   errorText()
@@ -90,26 +97,62 @@ function setup() {
   $("#factor").hidden = $("#scan").hidden = true
   $("#qr").removeAttribute("src")
   $("#entry").reset()
-  $("#authTitle").textContent = locked
-    ? "Открой хранилище"
-    : known
+  webMode = useWeb
+  $("#webWait").hidden = true
+  $("#webHelp").hidden = !webMode
+  $("#switchMode").hidden = false
+  $("#switchMode").textContent = webMode ? "Войти через Telegram API" : "Войти по QR без ключей"
+  $("#authTitle").textContent = webMode
+    ? accountState.profiles.length
       ? "Добавь аккаунт"
       : "Подключи Telegram"
-  $("#intro").textContent = locked
-    ? "Один пароль откроет настроенные аккаунты и их права"
-    : known
-      ? "Выбери в Telegram на телефоне нужный аккаунт и подтверди вход по QR-коду"
-      : "Ключи приложения нужны один раз. Каждый аккаунт подключается отдельно по QR-коду"
+    : locked
+      ? "Открой хранилище"
+      : "Вход через Telegram API"
+  $("#intro").textContent = webMode
+    ? "Каждый аккаунт откроется в отдельном профиле Chrome"
+    : locked
+      ? "Введи пароль хранилища для аккаунтов Telegram API"
+      : known
+        ? "Подтверди вход с телефона"
+        : "Для этого способа нужны ключи приложения"
   $("#cancel").hidden = !accountState.profiles?.length
-  fields(!locked, "#aliasLabel")
-  fields(!known && !locked, "#keys")
-  fields(!known, "#vaultFields")
-  fields(!locked && !known, "#repeatLabel")
+  fields(webMode || !locked, "#aliasLabel")
+  fields(!webMode && !known && !locked, "#keys")
+  fields(!webMode && !known, "#vaultFields")
+  fields(!webMode && !locked && !known, "#repeatLabel")
   $("#passLabel").textContent = locked
     ? "Пароль хранилища TG Scope"
     : "Создай пароль хранилища TG Scope"
-  $("#begin").textContent = locked ? "Открыть аккаунты" : "Показать QR-код"
-  $("#alias").value = known ? "" : "Основной"
+  $("#begin").textContent = webMode
+    ? "Открыть QR-код в Telegram"
+    : locked
+      ? "Открыть аккаунты"
+      : "Показать QR-код"
+  $("#alias").value = accountState.profiles.length ? "" : "Основной"
+  $("#securityText").textContent = webMode
+    ? "Сессия останется в отдельном профиле Chrome на этом Mac. Все чаты закрыты для ИИ до твоего разрешения"
+    : "Сессия Telegram API хранится в зашифрованном файле. Все чаты изначально закрыты"
+}
+$("#switchMode").onclick = () => setup(!webMode)
+function waitForWeb() {
+  $("#auth").hidden = false
+  $("main").hidden =
+    $("#entry").hidden =
+    $("#factor").hidden =
+    $("#scan").hidden =
+    $("#switchMode").hidden =
+      true
+  $("#profiles").hidden = $("#add").hidden = true
+  $("#mode").textContent = "Telegram Web"
+  $("#webWait").hidden = $("#cancel").hidden = false
+  $("#securityText").textContent =
+    "Для входа используй только окно Telegram Web. Не пересылай QR-код другим людям"
+  $("#authTitle").textContent = "Отсканируй QR-код"
+  $("#intro").textContent =
+    "На телефоне выбери аккаунт Telegram и открой Настройки → Устройства → Подключить устройство"
+  $("#waiting").textContent = "Ждём подтверждения в Telegram…"
+  timer = setTimeout(() => step("web-poll"), 1400)
 }
 async function choose(key) {
   activeProfile = key
@@ -131,8 +174,13 @@ async function choose(key) {
 }
 async function showAccounts(data) {
   accountState = data
+  if (data.webPending) {
+    waitForWeb()
+    return
+  }
   if (!data.demo && !data.profiles?.length) {
-    setup()
+    setup(!data.locked)
+    if (data.openWeb) $("#entry").requestSubmit()
     if (data.failed?.length)
       errorText("Не удалось открыть сеансы. Проверь сеть и перезапусти панель")
     return
@@ -149,11 +197,17 @@ async function showAccounts(data) {
 async function step(route, payload = {}) {
   const current = generation
   errorText()
+  $("#switchMode").disabled = true
   $("#entry").inert = $("#factor").inert = true
   try {
     const data = await local(route, payload)
     if (generation !== current) return
+    if (data.phase === "web") {
+      waitForWeb()
+      return
+    }
     if (data.phase === "scan" || data.phase === "waiting") {
+      $("#switchMode").hidden = true
       $("#entry").hidden = $("#factor").hidden = true
       $("#scan").hidden = $("#cancel").hidden = false
       $("#authTitle").textContent = "Подтверди вход по QR"
@@ -171,6 +225,11 @@ async function step(route, payload = {}) {
       await showAccounts(data)
     }
   } catch (e) {
+    if (generation !== current) return
+    if (route === "web-poll") {
+      $("#webWait").hidden = true
+      $("#intro").textContent = "Нажми «Назад», чтобы повторить вход"
+    }
     if (route === "poll") {
       $("#qr").removeAttribute("src")
       $("#scan").hidden = true
@@ -179,11 +238,19 @@ async function step(route, payload = {}) {
     }
     errorText(e.message)
   } finally {
+    $("#switchMode").disabled = false
     $("#entry").inert = $("#factor").inert = false
   }
 }
 $("#entry").onsubmit = (e) => {
   e.preventDefault()
+  if (webMode) {
+    $("#begin").textContent = "Открываем Telegram…"
+    step("web-start", { label: $("#alias").value.trim() }).finally(() => {
+      $("#begin").textContent = "Открыть QR-код в Telegram"
+    })
+    return
+  }
   const locked = accountState.locked
   const values = locked ? {} : { label: $("#alias").value.trim() }
   if (!accountState.known) {

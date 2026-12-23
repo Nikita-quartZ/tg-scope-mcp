@@ -126,3 +126,19 @@
 #notice + #refreshPanel {
   margin: 0 0 16px;
 }
+
+#webNotice {
+  margin: 0 0 18px;
+  background: #eaf0ff;
+  color: #314681;
+}
+#webHelp {
+  margin-bottom: 13px;
+}
+#waiting {
+  margin: 20px 0;
+  color: var(--blue);
+}
+#switchMode {
+  margin-top: 12px;
+}

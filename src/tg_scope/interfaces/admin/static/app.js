@@ -85,7 +85,8 @@ async function api(method, data = {}) {
     state = await response.json()
     draft = structuredClone(state.grants)
     if (!state.chats.some((c) => c.key === selected)) selected = state.chats[0]?.key
-    $("#mode").textContent = state.demo ? "Демо-режим" : "Telegram"
+    $("#mode").textContent = state.demo ? "Демо-режим" : state.web ? "Telegram Web" : "Telegram API"
+    $("#webNotice").hidden = !state.web
     render()
     if (method === "save")
       notify(state.demo ? "Права сохранены для демо-чатов" : "Права сохранены и уже действуют")
@@ -133,7 +134,7 @@ function list() {
     btn.setAttribute("aria-current", String(selected === chat.key))
     identity(chat, btn)
     if (rights.length) {
-      const count = element("span", "count", rights.length + " из 4")
+      const count = element("span", "count", rights.length + (state.web ? " из 3" : " из 4"))
       count.prepend(element("i", "dot"))
       btn.append(count)
     } else {
@@ -182,14 +183,26 @@ function render() {
   clear.onclick = () => changeRights(key, [])
   top.append(info, clear)
   const summary = element("div", "row summary")
-  summary.append(element("h3", "", "Права доступа"), element("span", "", rights.length + " из 4"))
+  summary.append(
+    element("h3", "", "Права доступа"),
+    element("span", "", rights.length + (state.web ? " из 3" : " из 4")),
+  )
   panel.append(back, top, summary)
   for (const [id, [name, desc]] of Object.entries(permissions)) {
+    if (state.web && id === "updates") continue
+    const webDescriptions = {
+      history: "Показать сообщения, загруженные в окне чата",
+      search: "Искать по тексту среди загруженных сообщений",
+      context: "Показать соседние сообщения в загруженной части чата",
+    }
     const label = element("label", "option"),
       glyph = element("span", "glyph"),
       words = element("span")
     glyph.append(icon(id))
-    words.append(element("b", "", name), element("span", "explain", desc))
+    words.append(
+      element("b", "", name),
+      element("span", "explain", state.web ? webDescriptions[id] : desc),
+    )
     const toggle = element("input", "switch")
     toggle.type = "checkbox"
     toggle.id = "right-" + id
@@ -216,6 +229,9 @@ function render() {
           ? "История до сохранения этого права останется закрытой"
           : "ИИ не увидит этот чат. Включи нужные права и сохрани изменения",
   )
+  if (state.web && rights.length)
+    tip.textContent =
+      "Telegram Web может отметить сообщения прочитанными. Медиафайлы не передаются модели"
   tip.prepend(icon("lock"))
   panel.append(tip)
   const saved = state.grants[key] || []
@@ -233,6 +249,8 @@ function preview(confirming = false) {
     : dirtyCount()
       ? "Так будет выглядеть доступ после сохранения изменений"
       : "Доступ к чатам выбранного аккаунта"
+  if (confirming && state.web)
+    $("#subtitle").textContent += ". Telegram Web может отметить сообщения прочитанными"
   const content = $("#content")
   content.replaceChildren()
   for (const chat of state.chats) {

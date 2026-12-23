@@ -17,6 +17,12 @@ class Profile:
     owner: Owner
     reading: Reading
 
+    def metadata(self) -> dict[str, str]:
+        tags = {"profile": self.label}
+        if self.owner.web:
+            tags["scope"] = "web_window"
+        return tags
+
 
 class Profiles:
     def __init__(self) -> None:
@@ -39,7 +45,7 @@ class Profiles:
             rows: list[dict[str, Any]] = []
             for profile in self.items.values():
                 listing = await profile.reading.run(action)
-                rows.extend({**row, "profile": profile.label} for row in listing["chats"])
+                rows.extend({**row, **profile.metadata()} for row in listing["chats"])
             occurrences = Counter(row["chat"] for row in rows)
             return {"chats": [row for row in rows if occurrences[row["chat"]] == 1]}
         matches = [
@@ -51,4 +57,4 @@ class Profiles:
         result = await profile.reading.run(action)
         if self.items.get(profile.key) is not profile:
             raise Denied
-        return {**result, "profile": profile.label}
+        return {**result, **profile.metadata()}

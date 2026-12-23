@@ -37,7 +37,14 @@
               maxlength="38"
               required
           /></label>
-          <div id="keys">
+          <div id="webHelp" class="tip">
+            <svg><use href="/icons.svg#laptop" /></svg>
+            <span
+              >В Chrome откроется официальный Telegram Web. Отсканируй QR-код с телефона. Ключи
+              приложения не нужны</span
+            >
+          </div>
+          <div id="keys" hidden>
             <div class="row">
               <b>Ключи приложения</b
               ><a href="https://my.telegram.org/apps" rel="noreferrer noopener" target="_blank"
@@ -85,8 +92,19 @@
                 required
             /></label>
           </div>
-          <button class="blue" id="begin">Показать QR-код</button>
+          <button class="blue" id="begin">Открыть QR-код в Telegram</button>
         </form>
+        <button type="button" id="switchMode" class="link" hidden>Войти через Telegram API</button>
+        <div id="webWait" hidden>
+          <div class="tip">
+            <svg><use href="/icons.svg#laptop" /></svg
+            ><span
+              >Подтверди вход в окне web.telegram.org. Если нужна двухэтапная проверка, вводи пароль
+              только там</span
+            >
+          </div>
+          <p id="waiting">Ждём подтверждения в Telegram…</p>
+        </div>
         <div id="scan" hidden>
           <img id="qr" alt="QR-код для входа в свой Telegram" />
           <p>QR-код обновляется автоматически. Не пересылай его другим</p>
@@ -107,10 +125,7 @@
         <button id="cancel" class="link" hidden>Назад</button>
         <div class="tip">
           <svg><use href="/icons.svg#lock" /></svg
-          ><span
-            >Ключи и сессии хранятся на этом Mac в зашифрованном файле. Все чаты изначально закрыты
-            для ИИ</span
-          >
+          ><span id="securityText">Все чаты изначально закрыты для ИИ</span>
         </div>
       </div>
     </section>
@@ -130,6 +145,10 @@
         </div>
       </div>
       <div id="notice" role="status" hidden></div>
+      <div id="webNotice" class="tip" hidden>
+        Telegram Web показывает только загруженную часть переписки. Открытие диалога может отметить
+        сообщения прочитанными. После перезапуска службы доступ нужно выдать заново
+      </div>
       <section class="workspace">
         <aside aria-label="Список чатов">
           <div class="filters">

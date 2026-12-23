@@ -30,7 +30,7 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
         from tg_scope.adapters.accounts import Accounts
         from tg_scope.interfaces.admin.http import panel
 
-        accounts = Accounts(folder)
+        accounts = Accounts(folder, open_web=getattr(args, "web_login", False))
         try:
             if args.demo:
                 policies = FilePolicies(folder, 0)
@@ -41,6 +41,8 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
                 broker: Reading | Profiles = Reading(demo, policies)
                 ui: Owner | Accounts = Owner(demo, policies, True)
             else:
+                if args.command == "panel":
+                    await accounts.web.restore()
                 if args.command == "serve":
                     if not sys.stdin.isatty():
                         raise Denied
@@ -73,6 +75,8 @@ def main() -> None:
         p = sub.add_parser(cmd, help=help_text)
         p.add_argument("--demo", action="store_true", help="Вымышленные диалоги без Telegram")
         p.add_argument("--socket", type=Path, help="Путь к Unix-сокету")
+        if cmd == "panel":
+            p.add_argument("--web-login", action="store_true", help="Открыть QR при первом входе")
         if cmd != "mcp":
             p.add_argument(
                 "--reader-uid", type=int, default=os.getuid(), help="UID пользователя MCP"

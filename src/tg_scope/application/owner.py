@@ -15,10 +15,13 @@ class Change(Model):
 
 
 class Owner:
-    def __init__(self, catalogue: Catalogue, policies: Policies, demo: bool) -> None:
+    def __init__(
+        self, catalogue: Catalogue, policies: Policies, demo: bool, *, web: bool = False
+    ) -> None:
         self.catalogue = catalogue
         self.policies = policies
         self.demo = demo
+        self.web = web
         self.chats: dict[str, Chat] = {}
         self.lock = asyncio.Lock()
 
@@ -36,6 +39,7 @@ class Owner:
         }
         return {
             "demo": self.demo,
+            "web": self.web,
             "revision": policy.revision,
             "chats": [
                 {
@@ -57,6 +61,8 @@ class Owner:
             allowed: dict[str, Grant] = {}
             for key, rights in change.grants.items():
                 old = current.grants.get(key)
+                if self.web and "updates" in rights:
+                    raise Denied
                 if not rights or len(set(rights)) != len(rights):
                     raise Denied
                 if (

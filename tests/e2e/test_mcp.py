@@ -41,7 +41,11 @@ async def test_tools(path, policies):
                 "updates",
                 "search",
             }
-            assert all(t.annotations.readOnlyHint for t in tools)
+            assert {t.name for t in tools if t.annotations.readOnlyHint} == {
+                "list_chats",
+                "updates",
+            }
+            assert all(t.annotations.destructiveHint is False for t in tools)
             result = await session.call_tool("list_chats", {})
             assert len(result.structuredContent["chats"]) == 3
             for tool, args in [

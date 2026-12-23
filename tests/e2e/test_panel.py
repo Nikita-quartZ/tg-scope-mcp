@@ -92,8 +92,14 @@ async def test_accounts_browser(tmp_path):
         page = await browser.new_page(viewport={"width": 1320, "height": 980})
         page.set_default_timeout(8000)
         await page.goto(url)
+        await expect(page.locator("#begin")).to_have_text("Открыть QR-код в Telegram")
+        await expect(page.locator("#appHash")).to_be_hidden()
+        await page.locator("#switchMode").click()
         await expect(page.locator("#appHash")).to_be_visible()
         await page.reload()
+        await expect(page.locator("#begin")).to_have_text("Открыть QR-код в Telegram")
+        await expect(page.locator("#appHash")).to_be_hidden()
+        await page.locator("#switchMode").click()
         await expect(page.locator("#appHash")).to_be_visible()
         if os.getenv("LOGIN_SCREENSHOT"):
             await page.screenshot(path=os.environ["LOGIN_SCREENSHOT"], full_page=True)
@@ -111,6 +117,7 @@ async def test_accounts_browser(tmp_path):
         await expect(page.locator("#content")).to_contain_text("DEMO-42")
         await page.locator("#close").click()
         await page.locator("#add").click()
+        await page.locator("#switchMode").click()
         await page.locator("#alias").fill("Дополнительный")
         await expect(page.locator("#appHash")).to_be_hidden()
         await page.locator("#begin").click()
@@ -143,8 +150,156 @@ async def test_refresh_button(tmp_path, monkeypatch):
         assert len(urls) == 1 and urls[0] != url
         new = await browser.new_page()
         await new.goto(urls[0])
-        await expect(new.locator("#appHash")).to_be_visible()
+        await expect(new.locator("#begin")).to_have_text("Открыть QR-код в Telegram")
         await new.reload()
-        await expect(new.locator("#appHash")).to_be_visible()
+        await expect(new.locator("#begin")).to_have_text("Открыть QR-код в Telegram")
         await browser.close()
     await accounts.close()
+
+
+WEB_PAGE = """
+<section id="LeftColumn"><div class="chat-list">
+    <div class="Chat" data-testid="chat-item--42">
+        <a class="ListItem-button" href="#-42"><div class="info-row"><span class="fullName">Проект</span></div></a>
+        <span>Превью сообщения</span>
+    </div>
+    <div class="Chat"><a class="ListItem-button" href="#73"><div class="info-row">
+        <span class="fullName">Личный</span></div></a></div>
+    <div class="Chat" data-testid="chat-item-777000"><div class="info-row">
+        <span class="fullName">Служебный</span></div></div>
+    <div class="Chat" data-testid="chat-item-12"><a class="ListItem-button" href="#13">
+        <div class="info-row"><span class="fullName">Подмена</span></div></a></div>
+</div></section>
+<section id="MiddleColumn">
+    <div class="MiddleHeader"><div class="chat-info-wrapper"><div data-peer-id="-42">Проект</div></div></div>
+    <div class="MessageList">
+        <div class="Message" data-message-id="110">
+          <span class="message-title-name">Тест</span><div class="text-content">Проверка<span class="MessageMeta"><span class="message-time">12.34</span></span></div>
+        </div>
+        <div class="Message own" data-message-id="111"><div class="text-content">Ответ</div></div>
+        <div class="Message is-protected" data-message-id="112"><div class="text-content">Закрыто</div></div>
+    </div>
+    <div class="MessageList" hidden><div class="Message" data-message-id="113"><div class="text-content">Другой чат</div></div></div>
+</section>
+"""
+WEB_QR = '<div id="auth-qr-form"><div class="qr-inner shown"><div class="qr-container"><svg width="30" height="30"></svg></div></div></div>'
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tg_scope.adapters.web import URL
+    from tg_scope.domain.models import Context, Denied, History, ListChats, Search
+
+    accounts = Accounts(tmp_path, open_web=True)
+    async with website(accounts) as url, async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        login_windows = []
+        paths = []
+
+        async def simulated_browser(engine, folder, visible):
+            ctx = await browser.new_context()
+            paths.append((folder, visible))
+            body = WEB_QR if visible else WEB_PAGE
+            await ctx.route(
+                "**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=body)
+            )
+            tab = await ctx.new_page()
+            await tab.goto(URL)
+            if visible:
+                login_windows.append(tab)
+            return ctx
+
+        monkeypatch.setattr("tg_scope.adapters.web.browser", simulated_browser)
+        monkeypatch.setattr("tg_scope.adapters.web.WebAccounts.driver", AsyncMock())
+        page = await browser.new_page()
+        page.set_default_timeout(7000)
+        await page.goto(url)
+        await expect(page.locator("#webWait")).to_be_visible()
+        await expect(page.locator("#keys")).to_be_hidden()
+        await expect(page.locator("#vaultFields")).to_be_hidden()
+        await page.reload()
+        await expect(page.locator("#webWait")).to_be_visible()
+        async with asyncio.timeout(5):
+            while not accounts.web.ready.is_file():  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+        assert len(login_windows) == 1
+        await login_windows[0].set_content(WEB_PAGE)
+        await expect(page.locator(".chat")).to_have_count(2, timeout=8000)
+        assert login_windows[0].is_closed()
+        assert paths[0] == (paths[1][0], True) and not paths[1][1]
+        assert not accounts.web.ready.exists()
+        assert "Превью" not in await page.locator("#list").inner_text()
+        await expect(page.locator("#webNotice")).to_be_visible()
+        await expect(page.locator("#right-updates")).to_have_count(0)
+        assert not (await accounts.profiles.run(ListChats()))["chats"]
+        for right in ["history", "search", "context"]:
+            await page.locator("#right-" + right).click()
+        await page.locator("#save").click()
+        await expect(page.locator("#subtitle")).to_contain_text("прочитанными")
+        assert not (await accounts.profiles.run(ListChats()))["chats"]
+        await page.locator("#confirm").click()
+        await page.locator(".sample").click()
+        await expect(page.locator("#content")).to_contain_text("Проверка")
+        await expect(page.locator("#content")).not_to_contain_text("Закрыто")
+        await page.locator("#close").click()
+        profiles = accounts.profiles
+        rows = (await profiles.run(ListChats()))["chats"]
+        assert len(rows) == 1 and rows[0]["title"] == "Проект"
+        assert rows[0]["scope"] == "web_window"
+        key = rows[0]["chat"]
+        messages = (await profiles.run(History(chat=key)))["messages"]
+        assert [m["text"] for m in messages] == ["Ответ", "Проверка"]
+        assert messages[0]["mine"] and messages[1]["sender"] == "Тест"
+        result = await profiles.run(Search(chat=key, query="ПРОВ"))
+        assert [m["id"] for m in result["messages"]] == [110]
+        result = await profiles.run(Context(chat=key, message_id=111))
+        assert [m["id"] for m in result["messages"]] == [110, 111]
+        await page.locator("#add").click()
+        await page.locator("#alias").fill("Дополнительный")
+        await page.locator("#begin").click()
+        await expect(page.locator("#webWait")).to_be_visible()
+        await login_windows[1].set_content(WEB_PAGE)
+        await expect(page.locator("#profiles option")).to_have_count(2, timeout=8000)
+        await expect(page.locator("#right-history")).not_to_be_checked()
+        assert paths[2][0] != paths[0][0]
+        assert len((await profiles.run(ListChats()))["chats"]) == 1
+        await accounts.close()
+        restored = Accounts(tmp_path)
+        await restored.web.restore()
+        assert len(restored.profiles.items) == 2
+        assert not (await restored.profiles.run(ListChats()))["chats"]
+        with pytest.raises(Denied):
+            await restored.profiles.run(History(chat=key))
+        await restored.close()
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_web_rejects_ambiguous_chats_and_auth_forms():
+    from tg_scope.adapters.web import URL, LiveRights, WebLink, WebSource
+    from tg_scope.domain.models import Chat, Denied, History
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        tab = await browser.new_page()
+        html = (
+            WEB_PAGE
+            + '<div id="MiddleColumn"><div class="MessageList">Другая переписка</div></div>'
+        )
+        await tab.route("**/*", lambda r: r.fulfill(content_type="text/html", body=html))
+        await tab.goto(URL)
+        link = WebLink(key="c" * 24, label="Первый")
+        rights = LiveRights(link)
+        src = WebSource(tab, link, rights)
+        chat = Chat(key=src.key(-42), peer_id=-42, kind="group", title="Проект")
+        with pytest.raises(Denied):
+            await src.fetch(chat, History(chat=chat.key))
+        await tab.set_content(
+            '<div id="auth-qr-form" hidden></div><div id="auth-password-form">Пароль</div>'
+        )
+        with pytest.raises(Denied):
+            await src.ensure()
+        assert not rights.enabled
+        await browser.close()
