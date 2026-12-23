@@ -88,6 +88,7 @@ def application(
                 "accounts.css",
                 "style.css",
                 "icons.svg",
+                "wallpaper.svg",
             ):
                 return reject(404)
             return FileResponse(STATIC / name, headers=HEADERS)

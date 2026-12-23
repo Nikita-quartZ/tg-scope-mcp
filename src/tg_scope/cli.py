@@ -82,6 +82,10 @@ def main() -> None:
         p = sub.add_parser(cmd, help=help_text)
         p.add_argument("--demo", action="store_true", help="Вымышленные диалоги без Telegram")
         p.add_argument("--socket", type=Path, help="Путь к Unix-сокету")
+        if cmd == "mcp":
+            p.add_argument(
+                "--codex", action="store_true", help="Настройки через встроенную форму Codex"
+            )
         if cmd == "panel":
             p.add_argument("--web-login", action="store_true", help="Открыть QR при первом входе")
         if cmd != "mcp":
@@ -94,7 +98,7 @@ def main() -> None:
     if args.command == "mcp":
         from tg_scope.interfaces.mcp.server import server
 
-        server(path).run(transport="stdio")
+        server(path, codex=args.codex).run(transport="stdio")
         return
     os.umask(0o077)
     logging.getLogger("telethon").disabled = True

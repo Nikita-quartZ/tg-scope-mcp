@@ -143,3 +143,84 @@ async def test_web_flow_accepts_only_label(tmp_path, monkeypatch):
         await auth.auth("web-start", bytearray(b'{"label":"profile","password":"dummy password"}'))
     opened.assert_not_awaited()
     await auth.close()
+
+
+def test_only_selected_profile_keys_survive_reload(tmp_path):
+    from tg_scope.domain.models import Conflict, Grant, Policy
+
+    rights = LiveRights(LINK, tmp_path)
+
+    def chat(n):
+        return Chat(key=rights.key(n), peer_id=n, title="Временное название", kind="user")
+
+    one, two = chat(45), chat(46)
+
+    def allow(store, *chats):
+        store.save(
+            Policy(
+                account=store.policy.account,
+                revision=store.policy.revision + 1,
+                grants={c.key: Grant(chat=c, rights="read") for c in chats},
+            )
+        )
+
+    allow(rights, one, two)
+    file = tmp_path / "selection.json"
+    assert "название" not in file.read_text() and "peer_id" not in file.read_text()
+    assert file.stat().st_mode & 0o077 == 0
+    restored = LiveRights(LINK, tmp_path)
+    assert not restored.load().grants
+    restored.restore([chat(47), one.model_copy(update={"peer_id": 999})])
+    assert not restored.load().grants
+    renamed = one.model_copy(update={"title": "Новое название"})
+    restored.restore([renamed])
+    assert restored.load().grants[one.key].chat.title == "Новое название"
+    allow(restored)
+    with pytest.raises(Conflict):
+        allow(rights, one)
+    with pytest.raises(Denied):
+        LiveRights(WebLink(key="c" * 24, label="Личный"), tmp_path)
+    restored = LiveRights(LINK, tmp_path)
+    restored.restore([one, two, chat(47)])
+    assert set(restored.load().grants) == {two.key}
+    allow(restored)
+    restored = LiveRights(LINK, tmp_path)
+    restored.restore([one, two])
+    assert not restored.load().grants
+
+
+def test_failed_persistent_write_keeps_old_policy(tmp_path, monkeypatch):
+    from tg_scope.domain.models import Grant, Policy
+
+    rights = LiveRights(LINK, tmp_path)
+    chat = Chat(key=rights.key(17), peer_id=17, title="Тест", kind="user")
+
+    def fail(*args):
+        raise OSError
+
+    monkeypatch.setattr("tg_scope.adapters.web.write_private", fail)
+    with pytest.raises(OSError):
+        rights.save(
+            Policy(
+                account=rights.policy.account,
+                revision=1,
+                grants={chat.key: Grant(chat=chat, rights="read")},
+            )
+        )
+    assert not rights.load().grants
+
+
+def test_in_memory_web_rejects_mismatched_grants():
+    from tg_scope.domain.models import Grant, Policy
+
+    store = LiveRights(LINK)
+    forged = Chat(key=store.key(22), peer_id=99, title="Тест", kind="user")
+    with pytest.raises(Denied):
+        store.save(
+            Policy(
+                account=store.policy.account,
+                revision=1,
+                grants={forged.key: Grant(chat=forged, rights="read")},
+            )
+        )
+    assert not store.load().grants

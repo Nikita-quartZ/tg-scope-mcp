@@ -1,5 +1,6 @@
 """Навигация только по сохранённым парам peer и access_hash."""
 
+import base64
 import getpass
 import secrets
 import sys
@@ -16,6 +17,7 @@ from telethon.sessions import StringSession
 from tg_scope.adapters.vault import Account, Vault
 from tg_scope.domain.models import (
     Busy,
+    Card,
     Chat,
     Context,
     Denied,
@@ -115,10 +117,12 @@ class Telegram:
     def __init__(self, client: TelegramClient, account: Account) -> None:
         self.client = client
         self.account = account
+        self.cards: dict[str, Card] = {}
 
     async def dialogs(self) -> list[Chat]:
         # Только панель владельца. Служба чтения этот метод не вызывает
         items = []
+        cards: dict[str, Card] = {}
         async for dialog in self.client.iter_dialogs(ignore_migrated=True):
             if dialog.id == 777000 or getattr(dialog.entity, "deleted", False):
                 continue
@@ -132,6 +136,21 @@ class Telegram:
                     access_hash=getattr(dialog.entity, "access_hash", 0) or 0,
                 )
             )
+            avatar = ""
+            photo = getattr(getattr(dialog.entity, "photo", None), "stripped_thumb", None)
+            if isinstance(photo, bytes) and 3 < len(photo) < 4096 and photo[0] == 1:
+                avatar = "data:image/jpeg;base64," + base64.b64encode(
+                    utils.stripped_photo_to_jpg(photo)
+                ).decode("ascii")
+            text = getattr(getattr(dialog, "message", None), "message", None)
+            unread = getattr(dialog, "unread_count", 0)
+            cards[items[-1].key] = Card(
+                avatar=avatar,
+                preview=" ".join(text[:160].split()) if isinstance(text, str) else "",
+                unread=unread if type(unread) is int and unread > 0 else 0,
+                pinned=getattr(dialog, "pinned", False) is True,
+            )
+        self.cards = cards
         return items
 
     async def latest(self, chat: Chat) -> int:

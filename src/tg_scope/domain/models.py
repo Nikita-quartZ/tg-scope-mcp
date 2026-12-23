@@ -72,6 +72,19 @@ class Packet(RootModel[WireRequest]):
     """Входной пакет с обязательным указанием операции."""
 
 
+class Card(Model):
+    """Краткое представление диалога только для панели владельца."""
+
+    avatar: str = Field(
+        default="",
+        max_length=24576,
+        pattern=r"^(?:data:image/(?:webp|jpeg);base64,[a-zA-Z0-9+/=]+)?$",
+    )
+    preview: str = Field(default="", max_length=160)
+    unread: int = Field(default=0, ge=0)
+    pinned: bool = False
+
+
 class Chat(Model):
     key: Key
     title: str
@@ -127,6 +140,8 @@ class Message(Model):
     mine: bool
     text: str
     reply_to: Positive | None = None
+    day: str = Field(default="", exclude=True)
+    media_label: str = Field(default="", exclude=True)
     attachment: bool = False
     truncated: bool = False
 

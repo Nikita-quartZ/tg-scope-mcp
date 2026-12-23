@@ -937,6 +937,7 @@ source = { editable = "." }
 dependencies = [
     { name = "mcp" },
     { name = "pydantic" },
+    { name = "tomlkit" },
 ]
 
 [package.optional-dependencies]
@@ -946,7 +947,6 @@ broker = [
     { name = "segno" },
     { name = "starlette" },
     { name = "telethon" },
-    { name = "tomlkit" },
     { name = "uvicorn" },
 ]
 
@@ -968,7 +968,7 @@ requires-dist = [
     { name = "segno", marker = "extra == 'broker'", specifier = ">=1.6,<2" },
     { name = "starlette", marker = "extra == 'broker'", specifier = ">=0.49,<2" },
     { name = "telethon", marker = "extra == 'broker'", specifier = ">=1.42,<2" },
-    { name = "tomlkit", marker = "extra == 'broker'", specifier = ">=0.13,<1" },
+    { name = "tomlkit", specifier = ">=0.13,<1" },
     { name = "uvicorn", marker = "extra == 'broker'", specifier = ">=0.38,<1" },
 ]
 provides-extras = ["broker"]

@@ -126,3 +126,110 @@ async def test_stdio_hides_credentials_before_delivery(path, policies):
             search = await session.call_tool("search", {"chat": "product", "query": "DEMO"})
             assert search.structuredContent["messages"] == []
             assert "DEMO-FAKE" not in str(search.content)
+
+
+async def test_native_codex_form_without_chat_grant_tools(tmp_path):
+    import tomllib
+
+    from mcp.types import ElicitResult, Implementation
+
+    from tests.integration.test_clients import setup_file
+
+    _, file = setup_file(tmp_path)
+    before = file.read_text()
+    received = []
+    choices = [
+        ElicitResult(action="decline"),
+        ElicitResult(action="cancel"),
+        ElicitResult(
+            action="accept",
+            content={"listing": "Разрешить сразу", "reading": "Блокировать", "confirmed": True},
+        ),
+        ElicitResult(
+            action="accept", content={"listing": "Без изменений", "reading": "Спрашивать"}
+        ),
+        ElicitResult(
+            action="accept", content={"listing": "Разрешить сразу", "reading": "Блокировать"}
+        ),
+    ]
+
+    async def form(ctx, params):
+        received.append(params)
+        return choices.pop(0)
+
+    params = StdioServerParameters(
+        command=str(Path(sys.executable).with_name("tg-scope")),
+        args=["mcp", "--codex"],
+        env={"CODEX_HOME": str(file.parent)},
+    )
+    async with (
+        stdio_client(params) as (incoming, outgoing),
+        ClientSession(
+            incoming,
+            outgoing,
+            client_info=Implementation(name="codex-mcp-client", version="1.0"),
+            elicitation_callback=form,
+        ) as client,
+    ):
+        await client.initialize()
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert set(tools) == {
+            "configure_codex",
+            "list_chats",
+            "history",
+            "context",
+            "updates",
+            "search",
+        }
+        assert not tools["configure_codex"].inputSchema["properties"]
+        # FastMCP игнорирует лишние аргументы. Они не заменяют ответ на нативную форму
+        for params_in in [{"reading": "allow", "confirmed": True}, {}, {}]:
+            result = await client.call_tool("configure_codex", params_in)
+            assert result.structuredContent == {"status": "not_approved"}
+            assert file.read_text() == before
+        assert set(received[0].requestedSchema["properties"]) == {"reading", "listing"}
+        assert "command" not in str(received)
+        result = await client.call_tool("configure_codex", {})
+        assert result.structuredContent["changes"] == {"reading": "ask"}
+        assert (
+            tomllib.loads(file.read_text())["mcp_servers"]["tg-scope"]["tools"]["history"][
+                "approval_mode"
+            ]
+            == "prompt"
+        )
+        result = await client.call_tool("configure_codex", {})
+        assert result.structuredContent["changes"] == {"reading": "deny", "listing": "allow"}
+        updated = tomllib.loads(file.read_text())["mcp_servers"]["tg-scope"]
+        assert updated["tools"]["list_chats"]["approval_mode"] == "approve"
+        assert set(updated["disabled_tools"]) == {
+            "history",
+            "context",
+            "search",
+            "updates",
+            "unrelated",
+        }
+
+
+async def test_native_form_missing_fails_closed(tmp_path):
+    from mcp.types import Implementation
+
+    from tests.integration.test_clients import setup_file
+
+    _, file = setup_file(tmp_path)
+    before = file.read_text()
+    params = StdioServerParameters(
+        command=str(Path(sys.executable).with_name("tg-scope")),
+        args=["mcp", "--codex"],
+        env={"CODEX_HOME": str(file.parent)},
+    )
+    async with (
+        stdio_client(params) as (incoming, outgoing),
+        ClientSession(
+            incoming, outgoing, client_info=Implementation(name="codex-mcp-client", version="1.0")
+        ) as client,
+    ):
+        await client.initialize()
+        assert (await client.call_tool("configure_codex", {})).structuredContent == {
+            "status": "form_unavailable"
+        }
+        assert file.read_text() == before

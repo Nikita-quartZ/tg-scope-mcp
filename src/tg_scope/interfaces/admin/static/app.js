@@ -108,36 +108,64 @@ async function api(method, data = {}) {
     updateActions()
   }
 }
-function identity(chat, target, large = false) {
-  const words = chat.title.trim().split(/\s+/)
+function tone(text) {
+  let n = 0
+  for (const c of text) n = (n * 31 + c.codePointAt(0)) >>> 0
+  return n % 7
+}
+function avatarFor(title, photo = "", key = title, kind = "user") {
   const initials =
-    words
-      .filter((w) => w.length > 1)
+    title
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
       .slice(0, 2)
       .map((w) => Array.from(w)[0])
       .join("")
-      .toUpperCase() ||
-    Array.from(chat.title)[0] ||
-    "#"
+      .toUpperCase() || "#"
+  const avatar = element("span", "avatar c" + tone(key))
+  avatar.setAttribute("aria-hidden", "true")
+  if (kind === "user") avatar.textContent = initials
+  else avatar.append(icon(kind))
+  if (photo && /^data:image\/(webp|jpeg);base64,/.test(photo)) {
+    const img = element("img", "photo")
+    img.alt = ""
+    img.decoding = "async"
+    img.onerror = () => img.remove()
+    img.src = photo
+    avatar.append(img)
+  }
+  return avatar
+}
+function identity(chat, target, large = false) {
   const name = element("span", "name")
   const title = element("strong", "", chat.title)
   title.dir = "auto"
   title.title = chat.title
+  if (!large && chat.kind !== "user") title.prepend(icon(chat.kind))
+  if (!large && state.grants[chat.key] && !isChanged(chat.key)) {
+    const indicator = icon("eye")
+    indicator.classList.add("canRead")
+    title.prepend(indicator)
+  }
   const saved = Boolean(state.grants[chat.key])
   const kind = chat.missing
     ? "Чат недоступен"
     : state.web && chat.kind === "group"
       ? "Чат"
       : kinds[chat.kind]
-  const sub = element("small", "", kind)
-  if (large || isChanged(chat.key) || saved) {
+  const sub = element("small", "", !large && chat.preview ? chat.preview : kind)
+  if (!large && isChanged(chat.key)) {
+    sub.textContent = draft[chat.key] ? "Открыть после сохранения" : "Закрыть после сохранения"
+    sub.classList.add("changed")
+  }
+  if (large) {
     const status = isChanged(chat.key) ? "Не сохранено" : saved ? "Доступ открыт" : "Доступ закрыт"
     const statusClass = isChanged(chat.key) ? "changed" : saved ? "granted" : ""
     sub.append(element("span", "sep", "·"), element("span", statusClass, status))
   }
   name.append(title, sub)
-  const avatar = element("span", "avatar c" + (state.chats.indexOf(chat) % 7), initials)
-  avatar.setAttribute("aria-hidden", "true")
+  const avatar = avatarFor(chat.title, chat.avatar, chat.key, chat.kind)
   target.append(avatar, name)
   if (!large && chat.activity)
     target.append(element("time", "last", formatTime(chat.activity, true)))
@@ -194,10 +222,11 @@ function list() {
     identity(chat, btn)
     const flag = element("span", "flag")
     if (isChanged(chat.key)) flag.classList.add("pending")
-    else if (state.grants[chat.key]) {
-      flag.classList.add("enabled")
-      flag.append(icon("check"))
-    } else flag.append(icon("lock"))
+    else if (chat.unread) {
+      flag.textContent = chat.unread > 999 ? "999+" : String(chat.unread)
+      flag.classList.add("unread")
+      flag.title = "Непрочитанных сообщений · " + chat.unread
+    } else if (chat.pinned) flag.append(icon("pin"))
     btn.append(flag)
     btn.onclick = () => openChat(chat.key)
     fragment.append(btn)
@@ -491,7 +520,15 @@ function syncThread(chat) {
       ? "При открытии Telegram Web может отметить сообщения прочитанными"
       : "Здесь появятся последние сообщения из чата"
     if (chat.missing) $("#messages").append(element("p", "empty", "Чат недоступен"))
-    else $("#messages").append(emptyState(text, "Показать переписку", loadThread))
+    else {
+      const info = emptyState(text, "Показать переписку", loadThread)
+      info.classList.add("introChat")
+      info.firstElementChild.replaceWith(avatarFor(chat.title, chat.avatar, chat.key, chat.kind))
+      const heading = element("b", "", chat.title)
+      info.firstElementChild.after(heading)
+      if (chat.preview) heading.after(element("span", "teaser", chat.preview))
+      $("#messages").append(info)
+    }
   }
   $("#peer").replaceChildren()
   identity(chat, $("#peer"), true)
@@ -505,6 +542,22 @@ function formatTime(value, compact = false) {
   if (today) return time
   const day = date.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })
   return compact ? day : day + " · " + time
+}
+function messageClock(value) {
+  if (!/^\d{4}-\d\d-\d\dT/.test(value)) return value || ""
+  const date = new Date(value)
+  return !isNaN(date)
+    ? date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+    : ""
+}
+function messageDay(m) {
+  if (m.day) return m.day
+  if (!/^\d{4}-\d\d-\d\dT/.test(m.date)) return ""
+  const d = new Date(m.date)
+  if (isNaN(d)) return ""
+  return d.toDateString() === new Date().toDateString()
+    ? "Сегодня"
+    : d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })
 }
 async function loadThread() {
   const key = selected,
@@ -527,24 +580,62 @@ async function loadThread() {
     if (!valid()) return
     if (result.chat !== key) throw Error("Не удалось проверить чат")
     const rows = document.createDocumentFragment()
-    for (const m of result.messages) {
-      const bubble = element("div", "bubble" + (m.mine ? " own" : ""))
+    const chat = state.chats.find((c) => c.key === key)
+    const all = result.messages
+    const byId = new Map(all.filter((x) => x.id).map((x) => [x.id, x]))
+    let day = ""
+    for (const [index, m] of all.entries()) {
+      const when = messageDay(m)
+      if (when && when !== day) {
+        rows.append(element("div", "day", when))
+        day = when
+      }
       const author = m.mine ? "Вы" : m.sender
-      if (author && author !== "Без имени") bubble.append(element("b", "author", author))
-      const body = element(
-        "p",
-        "",
-        m.text ||
-          (m.attachment ? "Вложение" : m.truncated ? "Содержимое недоступно" : "Без текста"),
+      const group = chat.kind === "group" && !m.mine && author && author !== "Без имени"
+      const joined = (neighbour) =>
+        neighbour &&
+        neighbour.mine === m.mine &&
+        neighbour.sender === m.sender &&
+        messageDay(neighbour) === when
+      const previous = joined(all[index - 1]),
+        next = joined(all[index + 1])
+      const line = element(
+        "div",
+        "line" + (m.mine ? " outgoing" : "") + (previous ? " continued" : ""),
       )
+      if (group) {
+        if (next) line.append(element("span", "spacer"))
+        else line.append(avatarFor(author))
+      }
+      const bubble = element(
+        "article",
+        "bubble" + (m.mine ? " own" : "") + (next ? " grouped" : ""),
+      )
+      if (group && !previous) bubble.append(element("b", "author t" + tone(author), author))
+      const reply = byId.get(m.reply)
+      if (reply) {
+        const quote = element("div", "quote")
+        quote.append(
+          element("b", "", reply.mine ? "Вы" : reply.sender),
+          element("span", "", reply.text || "Вложение"),
+        )
+        bubble.append(quote)
+      }
+      if (m.attachment) {
+        const label = element("div", "mediaLabel", m.media || "Вложение")
+        label.prepend(icon("paperclip"))
+        bubble.append(label)
+      }
+      const body = element("p", "", m.text || (m.attachment ? "" : "Текст недоступен"))
       body.dir = "auto"
+      if (m.truncated) body.append(element("small", "", "Сообщение сокращено"))
+      const stamp = element("time", "", messageClock(m.date))
+      body.append(stamp)
       bubble.append(body)
-      if (m.text && m.truncated) bubble.append(element("small", "", "Сообщение сокращено"))
-      bubble.append(element("time", "", formatTime(m.date)))
-      rows.append(bubble)
+      line.append(bubble)
+      rows.append(line)
     }
-    if (!rows.children.length)
-      rows.append(emptyState("Нет доступных сообщений", "Обновить", loadThread))
+    if (!all.length) rows.append(emptyState("Нет доступных сообщений", "Обновить", loadThread))
     feed.replaceChildren(rows)
     feed.scrollTop = feed.scrollHeight
   } catch (e) {

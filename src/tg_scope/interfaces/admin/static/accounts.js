@@ -85,7 +85,6 @@ function fields(show, id) {
   for (const input of group.querySelectorAll("input")) input.disabled = !show
 }
 function setup(useWeb = true) {
-  $("#clients").hidden = true
   resetThread()
   generation++
   clearTimeout(timer)
@@ -138,7 +137,6 @@ function setup(useWeb = true) {
 }
 $("#switchMode").onclick = () => setup(!webMode)
 function waitForWeb() {
-  $("#clients").hidden = true
   $("#auth").hidden = false
   $("main").hidden =
     $("#entry").hidden =
@@ -206,7 +204,6 @@ async function showAccounts(data) {
   $("#qr").removeAttribute("src")
   $("#auth").hidden = true
   $("main").hidden = false
-  $("#clients").hidden = Boolean(data.demo) || typeof selectClient !== "function"
   $("#profiles").hidden = $("#add").hidden = Boolean(data.demo)
   $("#profiles").replaceChildren(
     ...(data.profiles || []).map(

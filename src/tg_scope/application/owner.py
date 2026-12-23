@@ -6,7 +6,7 @@ from pydantic import Field
 
 from tg_scope.application.ports import Catalogue, Policies
 from tg_scope.application.reading import clean
-from tg_scope.domain.models import Chat, Conflict, Denied, Grant, History, Key, Model, Policy
+from tg_scope.domain.models import Card, Chat, Conflict, Denied, Grant, History, Key, Model, Policy
 
 
 class Conversation(Model):
@@ -55,6 +55,10 @@ class Owner:
                     "date": clean(m.date, 64),
                     "text": clean(m.text, 4096),
                     "attachment": m.attachment,
+                    "media": clean(m.media_label, 40),
+                    "id": m.id,
+                    "reply": m.reply_to,
+                    "day": clean(m.day, 64),
                     "truncated": m.truncated or len(m.text) > 4096,
                 }
                 for m in rows
@@ -64,6 +68,7 @@ class Owner:
     def snapshot(self) -> dict[str, Any]:
         policy = self.policies.load()
         # Недоступные диалоги тоже можно отозвать
+        cards: dict[str, Card] = getattr(self.catalogue, "cards", {})
         all_chats = self.chats | {
             k: g.chat for k, g in policy.grants.items() if k not in self.chats
         }
@@ -77,6 +82,7 @@ class Owner:
                     "title": clean(c.title, 100),
                     "kind": c.kind,
                     "activity": clean(c.activity, 48),
+                    **(cards[k].model_dump() if k in self.chats and k in cards else {}),
                     "missing": k not in self.chats,
                 }
                 for k, c in all_chats.items()

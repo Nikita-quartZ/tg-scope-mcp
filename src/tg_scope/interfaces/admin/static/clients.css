@@ -1,11 +1,3 @@
-#clients {
-  font-size: 0.91rem;
-  padding: 0.45rem 0.86rem;
-  color: #385072;
-}
-#clients svg {
-  width: 1.1rem;
-}
 #preferences {
   width: min(36rem, 95vw);
 }
@@ -114,11 +106,6 @@
   text-align: center;
   font-size: 0.86rem;
 }
-@media (max-width: 1120px) {
-  #clients span {
-    display: none;
-  }
-}
 @media (max-width: 620px) {
   #rules label {
     display: grid;
@@ -129,10 +116,6 @@
   }
   .reviewBox {
     padding: 1.15rem;
-  }
-  #clients {
-    padding: 0.4rem;
-    min-width: 36px;
   }
   .account select {
     max-width: 39vw;

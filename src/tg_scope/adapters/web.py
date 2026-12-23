@@ -7,6 +7,7 @@ import shutil
 import sys
 from contextlib import suppress
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_OID, uuid5
 
@@ -17,7 +18,19 @@ from tg_scope.adapters.storage import private_directory, read_private, write_pri
 from tg_scope.application.owner import Owner
 from tg_scope.application.profiles import Profile, Profiles
 from tg_scope.application.reading import Reading, clean
-from tg_scope.domain.models import Chat, Denied, Message, Model, Policy, Read, Search, Updates
+from tg_scope.domain.models import (
+    Card,
+    Chat,
+    Conflict,
+    Denied,
+    Grant,
+    Message,
+    Model,
+    Policy,
+    Read,
+    Search,
+    Updates,
+)
 
 URL = "https://web.telegram.org/a/"
 DIALOGS = "#LeftColumn .chat-list:visible"
@@ -35,12 +48,57 @@ class WebLink(Model):
     label: str = Field(min_length=1, max_length=38)
 
 
-class LiveRights:
-    """При каждом старте владелец видит диалоги и подтверждает доступ заново."""
+class Selection(Model):
+    profile: str = Field(pattern="^[a-f0-9]{24}$")
+    revision: int = Field(ge=0)
+    keys: list[Annotated[str, Field(pattern="^[a-f0-9]{32}$")]] = Field(max_length=500)
 
-    def __init__(self, link: WebLink) -> None:
-        self.policy = Policy(account=int(link.key, 16))
+
+class LiveRights:
+    """Храним ключи выбора, восстанавливаем права только по каталогу того же веб-профиля."""
+
+    def __init__(self, link: WebLink, folder: Path | None = None) -> None:
+        self.path = folder / "selection.json" if folder is not None else None
+        self.profile = link.key
+        self.saved = self.read()
+        self.pending = set(self.saved.keys)
+        self.policy = Policy(account=int(link.key, 16), revision=self.saved.revision)
         self.enabled = True
+
+    def read(self) -> Selection:
+        if self.path is not None:
+            try:
+                data = Selection.model_validate_json(read_private(self.path))
+            except FileNotFoundError:
+                pass
+            else:
+                if data.profile != self.profile or len(set(data.keys)) != len(data.keys):
+                    raise Denied
+                return data
+        return Selection(profile=self.profile, revision=0, keys=[])
+
+    def key(self, peer: int) -> str:
+        return uuid5(NAMESPACE_OID, f"web-{self.profile}-{peer}").hex
+
+    def restore(self, chats: list[Chat]) -> None:
+        if not self.pending or not self.enabled:
+            return
+        if self.read() != self.saved:
+            raise Conflict
+        added = {
+            c.key: Grant(chat=c, rights="read")
+            for c in chats
+            if c.key in self.pending
+            and c.peer_id not in (0, 777000)
+            and c.key == self.key(c.peer_id)
+        }
+        if added:
+            self.policy = Policy(
+                account=self.policy.account,
+                revision=self.policy.revision + 1,
+                grants=self.policy.grants | added,
+            )
+            self.pending.difference_update(added)
 
     def load(self) -> Policy:
         return self.policy if self.enabled else Policy(account=self.policy.account)
@@ -48,6 +106,24 @@ class LiveRights:
     def save(self, policy: Policy) -> None:
         if not self.enabled or self.policy.account != policy.account:
             raise Denied
+        if self.path is not None and self.read() != self.saved:
+            raise Conflict
+        if policy.revision != self.policy.revision + 1 or any(
+            g.rights != "read"
+            or g.start_after is not None
+            or g.chat.peer_id in (0, 777000)
+            or self.key(g.chat.peer_id) != k
+            for k, g in policy.grants.items()
+        ):
+            raise Denied
+        if self.path is not None:
+            updated = Selection(
+                profile=self.profile,
+                revision=policy.revision,
+                keys=sorted(self.pending.union(policy.grants)),
+            )
+            write_private(self.path, updated)
+            self.saved = updated
         self.policy = policy
 
 
@@ -90,6 +166,7 @@ async def browser(engine: Playwright, folder: Path, visible: bool) -> BrowserCon
 
 class WebSource:
     def __init__(self, page: Page, link: WebLink, rights: LiveRights) -> None:
+        self.cards: dict[str, Card] = {}
         self.page = page
         self.link = link
         self.rights = rights
@@ -101,7 +178,7 @@ class WebSource:
         self.rights.enabled = False
 
     def key(self, peer: int) -> str:
-        return uuid5(NAMESPACE_OID, f"web-{self.link.key}-{peer}").hex
+        return self.rights.key(peer)
 
     async def ensure(self) -> None:
         if self.interrupted and self.rights.enabled and not self.page.is_closed():
@@ -124,6 +201,7 @@ class WebSource:
             await listing.wait_for(state="visible", timeout=15000)
             found: dict[int, Chat] = {}
             positions: dict[int, float] = {}
+            cards: dict[str, Card] = {}
             # Telegram использует виртуальный список. Читаем только подписи, не превью
             await listing.evaluate("(n)=>n.scrollTop=0")
             stable = 0
@@ -132,6 +210,19 @@ class WebSource:
                     await asyncio.sleep(0.17)
                     snapshot = await listing.evaluate("""list=>{
                       const results=[];
+                      const canvas=document.createElement('canvas');
+                      canvas.width=canvas.height=92;
+                      const paint=canvas.getContext('2d');
+                      const avatar=node=>{
+                        const img=node.querySelector('.Avatar img.avatar-photo,.Avatar img:not(.emoji),img.avatar-photo,.Avatar canvas');
+                        if (!img || img.tagName==='IMG' && (!img.complete || !img.naturalWidth)) return '';
+                        try {
+                          paint.clearRect(0,0,92,92);
+                          paint.drawImage(img,0,0,92,92);
+                          const encoded=canvas.toDataURL('image/webp',.82);
+                          return encoded.startsWith('data:image/webp;base64,') && encoded.length<24576 ? encoded:'';
+                        } catch {return ''}
+                      };
                       for (const node of list.querySelectorAll('.Chat')) {
                         const marker=(node.dataset.testid||'').match(/^chat-item-(-?[0-9]+)$/);
                         const href=node.querySelector('a.ListItem-button')?.getAttribute('href')||'';
@@ -141,7 +232,15 @@ class WebSource:
                         const title=node.querySelector('.info-row .fullName')?.innerText;
                         const time=node.querySelector('.LastMessageMeta .time')?.innerText||'';
                         const top=node.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop;
-                        if(title && node.getClientRects().length) results.push({id,title,time,top});
+                        if(!title || !node.getClientRects().length || id==='777000')continue;
+                        const brief=node.querySelector('.last-message,.LastMessage,.subtitle .message,.info .subtitle-text');
+                        const cloned=brief?.cloneNode(true);
+                        cloned?.querySelectorAll('.draft,.spoiler,.sender-name .emoji').forEach(n=>n.remove());
+                        cloned?.querySelectorAll('img.emoji').forEach(n=>n.replaceWith(n.alt||''));
+                        const preview=brief?.querySelector('.draft')?'Черновик':(cloned?.textContent?.slice(0,160)||'');
+                        const unread=node.querySelector('.chat-badge-transition,.ChatBadge,.Badge,.unread-count,.UnreadBadge')?.innerText?.trim()||'';
+                        results.push({id,title,time,top,avatar:avatar(node),preview,unread,
+                          pinned:!!node.querySelector('.icon-pin,.icon-pinned')});
                       }
                       const end=list.scrollTop+list.clientHeight>=list.scrollHeight-3;
                       if (!end) list.scrollTop+=Math.max(1,Math.floor(list.clientHeight*0.8));
@@ -153,6 +252,15 @@ class WebSource:
                         if ident in (0, 777000) or abs(ident) > 2**53 - 1:
                             continue
                         positions[ident] = item["top"]
+                        key = self.key(ident)
+                        avatar = item["avatar"] or (cards[key].avatar if key in cards else "")
+                        unread = item["unread"][:8]
+                        cards[key] = Card(
+                            avatar=avatar,
+                            preview=" ".join(clean(item["preview"], 160).split()),
+                            unread=int(unread) if unread.isdecimal() else 0,
+                            pinned=item["pinned"],
+                        )
                         found[ident] = Chat(
                             activity=clean(item["time"], 48),
                             key=self.key(ident),
@@ -167,7 +275,10 @@ class WebSource:
                 await listing.evaluate("(n)=>n.scrollTop=0")
             await self.ensure()
             # Для виртуального списка порядок элементов DOM не совпадает с визуальным
-            return [found[key] for key in sorted(found, key=lambda k: positions[k])]
+            result = [found[key] for key in sorted(found, key=lambda k: positions[k])]
+            self.rights.restore(result)
+            self.cards = cards
+            return result
 
     async def latest(self, chat: Chat) -> int:
         # Позицию последнего сообщения нельзя гарантировать по окну браузера
@@ -197,6 +308,18 @@ class WebSource:
             await page.locator(BUBBLES + ", #MiddleColumn .MessageList .empty").first.wait_for(
                 state="attached", timeout=3500
             )
+            # Telegram сначала рисует одно сообщение из кеша, затем добавляет остальную ленту
+            previous: list[str] | None = None
+            stable = 0
+            for step in range(13):
+                await asyncio.sleep(0.2)
+                ids = await page.locator(BUBBLES).evaluate_all(
+                    "nodes=>nodes.map(n=>n.dataset.messageId)"
+                )
+                stable = stable + 1 if ids == previous else 0
+                if stable >= 2 and (len(ids) >= 12 or step >= 5):
+                    break
+                previous = ids
             await self.ensure()
             data = await page.evaluate(
                 """({peer,selector,proof})=>{
@@ -210,13 +333,20 @@ class WebSource:
                 if (!visible[0].contains(node) || !node.getClientRects().length || node.classList.contains('is-protected')) continue;
                 const id=Number(node.dataset.messageId);
                 if(!Number.isSafeInteger(id)||id<=0||id>2147483647)continue;
-                const body=node.querySelector('.text-content');
+                const body=node.querySelector('.text-content')||node.querySelector('.message-text,.MessageText,[data-testid="message-text"]');
                 const clone=body?.cloneNode(true);
                 clone?.querySelectorAll('.MessageMeta,.message-meta,[data-testid="message-meta"],.Reactions,.spoiler,script,style').forEach(x=>x.remove());
+                clone?.querySelectorAll('br').forEach(x=>x.replaceWith(String.fromCharCode(10)));
+                clone?.querySelectorAll('img.emoji,img.custom-emoji').forEach(x=>x.replaceWith(x.alt||''));
                 const mine=node.classList.contains('own');
-                const sender=node.querySelector('.message-title-name')?.innerText||'';
-                result.push({id,mine,sender,date:node.querySelector('.message-time')?.innerText||'',
-                  text:clone?.textContent||'', attachment:Boolean(node.querySelector('.media-inner,.Document,.Audio'))});
+                const group=node.closest('.sender-group-container');
+                const sender=node.querySelector('.message-title-name,.sender-title,.message-title .fullName')?.innerText
+                    ||group?.querySelector('.message-title-name,.sender-title')?.innerText||'';
+                const date=node.querySelector('.message-time,.MessageMeta .time,time')?.innerText||'';
+                const day=node.closest('.MessageList .message-date-group,.MessageList .MessageListItem-group,.MessageList .message-group-date')?.querySelector('.sticky-date-text,.sticky-date,.date,.message-date')?.innerText||'';
+                const media=[['.Voice,.voice-message','Голосовое сообщение'],['.Sticker,.sticker','Стикер'],['.Video,.media-inner video','Видео'],['.Photo,.media-inner img','Фото'],['.Document','Файл'],['.Audio','Аудио'],['.media-inner','Вложение']].find(([selector])=>node.querySelector(selector));
+                result.push({id,mine,sender,date,day,text:clone?.textContent?.trim()||'',
+                   media_label:media?.[1]||'',attachment:!!media});
               }
               return result;
             }""",
@@ -286,14 +416,17 @@ class WebAccounts:
             await page.locator(DIALOGS).first.wait_for(state="visible", timeout=30000)
             if not safe_page(page) or await page.locator(LOGIN).first.is_visible():
                 raise WebError("expired")
-            rights = LiveRights(link)
+            rights = LiveRights(link, folder)
             source = WebSource(page, link, rights)
+            owner = Owner(source, rights, False, web=True)
+            if rights.pending:
+                await owner.view()
             self.profiles.register(
                 Profile(
                     link.key,
                     link.label,
                     "Telegram Web",
-                    Owner(source, rights, False, web=True),
+                    owner,
                     Reading(source, rights),
                 )
             )

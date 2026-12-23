@@ -56,6 +56,8 @@ def codex(config: Any, edits: dict[Group, Mode]) -> dict[str, str]:
     enabled = strings(server["enabled_tools"]) if "enabled_tools" in server else None
     result: dict[str, str] = {}
     for group, names in GROUPS.items():
+        if group == "changes" and "--codex" in server.get("args", []):
+            names = ("configure_codex",)
         modes = set()
         for name in names:
             restricted = enabled is not None and name not in enabled

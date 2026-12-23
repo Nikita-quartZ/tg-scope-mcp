@@ -138,6 +138,7 @@ def test_claude_only_changes_explicit_tg_scope_rules(tmp_path):
         assert "Bash(git status)" in permissions["allow"]
         assert "mcp__tg-scope__request_access" in permissions["ask"]
         assert "mcp__tg-scope__request_client_mode" in permissions["ask"]
+        assert "mcp__tg-scope__configure_codex" not in permissions["ask"]
         for tool in ["history", "context", "search", "updates"]:
             rule = "mcp__tg-scope__" + tool
             assert rule in permissions[mode]
@@ -186,3 +187,19 @@ def test_claude_broad_deny_wins(tmp_path, restriction):
             )
         )
     assert path.read_text() == before
+
+
+def test_codex_has_only_native_configuration_control(tmp_path):
+    config, path = setup_file(tmp_path)
+    path.write_text(EXAMPLE.replace('["mcp"]', '["mcp", "--codex"]'))
+    cfg = config.run(Client(client="codex"))
+    for mode in ("deny", "ask"):
+        cfg = config.run(
+            ClientEdit(
+                client="codex", edits={"changes": mode}, confirmed=True, version=cfg["version"]
+            )
+        )
+        assert cfg["modes"]["changes"] == mode
+        assert "request_access" not in path.read_text()
+        assert "request_client_mode" not in path.read_text()
+        assert "configure_codex" in path.read_text()

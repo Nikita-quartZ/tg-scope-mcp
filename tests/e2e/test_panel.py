@@ -289,9 +289,23 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
         restored = Accounts(tmp_path)
         await restored.web.restore()
         assert len(restored.profiles.items) == 2
-        assert not (await restored.profiles.run(ListChats()))["chats"]
+        assert [r["chat"] for r in (await restored.profiles.run(ListChats()))["chats"]] == [key]
+        assert len((await restored.profiles.run(History(chat=key)))["messages"]) == 2
+        from tg_scope.application.owner import Change
+
+        current = next(
+            p.owner
+            for p in restored.profiles.items.values()
+            if key in p.owner.policies.load().grants
+        )
+        await current.change(Change(revision=current.policies.load().revision, grants={}))
         with pytest.raises(Denied):
             await restored.profiles.run(History(chat=key))
+        await restored.close()
+        restored = Accounts(tmp_path)
+        await restored.web.restore()
+        assert len(restored.profiles.items) == 2
+        assert not (await restored.profiles.run(ListChats()))["chats"]
         await restored.close()
         await browser.close()
 
@@ -480,6 +494,7 @@ async def test_client_config_and_button_from_stdio(tmp_path, monkeypatch):
         )
         async with (
             website(accounts, reviews=reviews, clients=settings) as url,
+            website(None, clients=settings) as settings_url,
             listen(sock, accounts.profiles, os.getuid(), reviews=reviews),
             stdio_client(params) as (incoming, outgoing),
             ClientSession(incoming, outgoing) as session,
@@ -493,17 +508,19 @@ async def test_client_config_and_button_from_stdio(tmp_path, monkeypatch):
             page.on("pageerror", lambda e: errors.append(str(e)))
             await page.goto(url)
             await expect(page.locator(".chat")).to_have_count(9)
-            await page.locator("#clients").click()
-            await expect(page.locator("#listing")).to_have_value("inherit")
-            await page.locator("#listing").select_option("allow")
-            await page.locator("#reading").select_option("ask")
-            await page.locator("#changes").select_option("ask")
-            await expect(page.locator("#changes option[value=allow]")).to_have_count(0)
+            await expect(page.locator("#clients")).to_have_count(0)
+            prefs = await context.new_page()
+            await prefs.goto(settings_url)
+            await expect(prefs.locator("#listing")).to_have_value("inherit")
+            await prefs.locator("#listing").select_option("allow")
+            await prefs.locator("#reading").select_option("ask")
+            await prefs.locator("#changes").select_option("ask")
+            await expect(prefs.locator("#changes option[value=allow]")).to_have_count(0)
             assert config.read_text() == EXAMPLE
             if os.getenv("CLIENT_SHOT"):
-                await page.screenshot(path=os.environ["CLIENT_SHOT"])
-            await page.locator("#clientApply").click()
-            await expect(page.locator("#clientResult")).to_contain_text("сохранены")
+                await prefs.screenshot(path=os.environ["CLIENT_SHOT"])
+            await prefs.locator("#clientApply").click()
+            await expect(prefs.locator("#clientResult")).to_contain_text("сохранены")
             native = tomllib.loads(config.read_text())["mcp_servers"]["tg-scope"]["tools"]
             assert native["list_chats"]["approval_mode"] == "approve"
             assert all(
@@ -517,13 +534,13 @@ async def test_client_config_and_button_from_stdio(tmp_path, monkeypatch):
                     "request_client_mode",
                 ]
             )
-            await page.locator('[data-client="claude"]').click()
-            await expect(page.locator("#snippet")).to_be_visible()
+            await prefs.locator('[data-client="claude"]').click()
+            await expect(prefs.locator("#snippet")).to_be_visible()
             assert (
                 "mcp__tg-scope__request_access"
-                in json.loads(await page.locator("#snippet").input_value())["permissions"]["ask"]
+                in json.loads(await prefs.locator("#snippet").input_value())["permissions"]["ask"]
             )
-            await page.locator("#clientClose").click()
+
             assert not (await session.call_tool("list_chats", {})).structuredContent["chats"]
             for action, choice, expected in [
                 ("grant", "decline", False),
@@ -594,9 +611,9 @@ async def test_client_config_and_button_from_stdio(tmp_path, monkeypatch):
                     assert native["request_client_mode"]["approval_mode"] == "prompt"
                 await expect(review.locator("#request")).to_be_hidden()
                 await review.close()
-            await page.locator("#clients").click()
-            await expect(page.locator("#reading")).to_have_value("allow")
-            await page.locator("#clientClose").click()
+            await prefs.reload()
+            await expect(prefs.locator("#reading")).to_have_value("allow")
+            await prefs.close()
             _, writer = await asyncio.open_unix_connection(sock)
             writer.write(
                 AccessRequest(action="grant", chat="Анна Волкова").model_dump_json().encode()
@@ -646,4 +663,62 @@ async def test_standalone_preferences_without_telegram(tmp_path):
         await page.reload()
         await expect(page.locator("#reading")).to_have_value("ask")
         assert "approval_mode" in path.read_text()
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_web_late_messages_and_previews_stay_in_panel(tmp_path):
+    from tg_scope.adapters.web import URL, LiveRights, WebLink, WebSource
+    from tg_scope.application.owner import Change, Conversation
+    from tg_scope.application.reading import Reading
+    from tg_scope.domain.models import History, ListChats
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page()
+        fixture = WEB_PAGE.replace(
+            "<span>Превью сообщения</span>",
+            """<span class="last-message">Превью сообщения</span>
+            <span class="chat-badge-transition">3</span>
+            <div class="Avatar"><canvas width="3" height="3"></canvas></div>""",
+        )
+        fixture += """
+        <script>
+        setTimeout(()=>{
+          const row=document.createElement('div')
+          row.className='Message'
+          row.dataset.messageId='117'
+          row.innerHTML='<div class="text-content">Вторая<br>строка<span class="MessageMeta">12.34</span></div>'
+          document.querySelector('.MessageList').append(row)
+        },720)
+        </script>"""
+        await page.route(
+            "**/*",
+            lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=fixture),
+        )
+        await page.goto(URL)
+        link = WebLink(key="c" * 24, label="Профиль")
+        rights = LiveRights(link, tmp_path)
+        source = WebSource(page, link, rights)
+        owner = Owner(source, rights, False, web=True)
+        view = await owner.view()
+        first = view["chats"][0]
+        key = first["key"]
+        assert first["avatar"].startswith("data:image/webp;base64,")
+        assert first["preview"] == "Превью сообщения" and first["unread"] == 3
+        result = await owner.conversation(Conversation(chat=key))
+        assert [row["text"] for row in result["messages"]] == [
+            "Проверка",
+            "Ответ",
+            "Вторая\nстрока",
+        ]
+        assert not rights.load().grants
+        await owner.change(Change(revision=0, grants={key: "read"}, confirmed=True))
+        reader = Reading(source, rights)
+        for payload in (
+            await reader.run(ListChats()),
+            await reader.run(History(chat=key)),
+            (tmp_path / "selection.json").read_text(),
+        ):
+            assert "Превью сообщения" not in str(payload) and "data:image" not in str(payload)
         await browser.close()

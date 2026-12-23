@@ -3,7 +3,7 @@
   -webkit-font-smoothing: antialiased;
   color: #17223a;
   background: #f3f6fb;
-  --blue: #3158e8;
+  --blue: #168acd;
   --muted: #596984;
   --line: #e2e8f2;
   --base: 15px;
@@ -444,10 +444,14 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
 }
 .chat[aria-current="true"],
 .chat[aria-current="true"]:hover {
-  background: #e9f0ff;
+  background: #419ed9;
 }
-.chat[aria-current="true"] .name strong {
-  color: #2347bb;
+.chat[aria-current="true"] .name strong,
+.chat[aria-current="true"] .name small,
+.chat[aria-current="true"] .last,
+.chat[aria-current="true"] .flag,
+.chat[aria-current="true"] .name strong .canRead {
+  color: white;
 }
 .avatar,
 .flag {
@@ -532,15 +536,59 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
   width: 1.06rem;
   height: 1.06rem;
 }
-.enabled {
-  border-radius: 50%;
-  background: #159571;
+.avatar {
+  position: relative;
+  overflow: hidden;
+}
+.avatar .photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.avatar svg {
+  width: 48%;
+  height: 48%;
   color: white;
 }
-.enabled svg {
-  width: 0.86rem;
-  height: 0.86rem;
-  stroke-width: 2.6;
+.chat strong svg {
+  width: 1rem;
+  height: 1rem;
+  vertical-align: -0.15em;
+  margin-right: 0.25rem;
+  stroke-width: 2;
+}
+.chat strong .canRead {
+  color: #139879;
+}
+.chat .unread {
+  background: #319ee5;
+  color: white;
+  font-size: 0.77rem;
+  width: auto;
+  min-width: 1.33rem;
+  height: 1.33rem;
+  padding: 0 0.34rem;
+  border-radius: 1rem;
+  font-weight: 650;
+}
+.chat[aria-current="true"] .unread {
+  color: #2282bb;
+  background: white;
+}
+.chat .flag:empty:not(.pending) {
+  display: none;
+}
+.chat:not(:has(.unread, .pending, .flag svg)) .name small {
+  grid-column: 2/4;
+}
+.chat .avatar {
+  width: 3.17rem;
+  height: 3.17rem;
+}
+.chat .name small {
+  font-size: 0.92rem;
 }
 .pending:before {
   content: "";
@@ -602,7 +650,7 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
   grid-column: 2;
   display: flex;
   flex-direction: column;
-  background: #eaf0f8;
+  background: linear-gradient(125deg, #dcead6, #e0ecd5 36%, #c6e4dc 77%, #c3e4eb);
 }
 .threadHead {
   background: #fff;
@@ -674,46 +722,178 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
 #messages > .empty p {
   font-size: 1rem;
 }
-.bubble {
-  position: relative;
-  flex: none;
-  max-width: min(88%, 40rem);
-  min-width: 5.2rem;
-  border-radius: 1rem 1rem 1rem 0.32rem;
-  padding: 0.6rem 0.86rem 0.42rem;
-  background: white;
-  align-self: flex-start;
-  box-shadow: 0 1px 3px #2334520d;
+
+#messages {
+  background-image: url("/wallpaper.svg");
+  background-size: 304px 258px;
+  gap: 0.46rem;
+}
+#messages .introChat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.48rem;
+  background: #ffffffed;
+  padding: 1.6rem;
+  border-radius: 1.4rem;
+  box-shadow: 0 4px 18px #31584013;
+}
+#messages .introChat .avatar {
+  width: 4.1rem;
+  height: 4.1rem;
+  font-size: 1.4rem;
+}
+#messages .introChat svg {
+  margin: 0;
+  color: white;
+  width: 2.15rem;
+  height: 2.15rem;
+}
+#messages .introChat b {
+  color: #17334d;
+  font-size: 1.14rem;
   overflow-wrap: anywhere;
 }
-.bubble:first-child {
+#messages .introChat .teaser {
+  font-size: 0.98rem;
+  overflow-wrap: anywhere;
+  color: #31475a;
+}
+#messages .introChat p {
+  margin-top: 0.45rem;
+  font-size: 0.86rem;
+}
+#messages .introChat .link {
+  margin-top: 0.6rem;
+}
+.line {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.46rem;
+  flex: none;
+  max-width: 100%;
+}
+.line.outgoing {
+  justify-content: flex-end;
+}
+.line .avatar,
+.line .spacer {
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.8rem;
+  flex: none;
+}
+.line.continued {
+  margin-top: -0.26rem;
+}
+#messages > :first-child:not(.empty, .loading) {
   margin-top: auto;
 }
+.day {
+  align-self: center;
+  padding: 0.32rem 0.85rem;
+  border-radius: 2rem;
+  background: #67867687;
+  color: white;
+  font-weight: 600;
+  font-size: 0.84rem;
+  margin: 0.4rem 0;
+}
+.bubble {
+  position: relative;
+  min-width: 4.9rem;
+  max-width: min(83%, 40rem);
+  border-radius: 1.03rem 1.03rem 1.03rem 0.3rem;
+  padding: 0.46rem 0.8rem 0.42rem;
+  background: white;
+  box-shadow: 0 1px 2px #30513725;
+  overflow-wrap: anywhere;
+}
 .bubble.own {
-  background: #d6e5ff;
-  align-self: flex-end;
-  border-radius: 1rem 1rem 0.32rem 1rem;
+  background: #e0ffcf;
+  border-radius: 1.03rem 1.03rem 0.3rem 1.03rem;
+}
+.bubble.grouped {
+  border-radius: 1rem;
 }
 .bubble p {
   font-size: 1rem;
-  color: #1c293f;
-  line-height: 1.42;
+  color: #152234;
+  line-height: 1.37;
   white-space: pre-wrap;
 }
-.bubble .author {
+.bubble .author,
+.quote b {
   display: block;
   font-size: 0.88rem;
-  color: #2956b4;
-  font-weight: 610;
-  margin-bottom: 0.16rem;
+  font-weight: 630;
+  color: #2288c9;
+  margin-bottom: 0.07rem;
 }
-.bubble time,
+.bubble .t0,
+.bubble .t5 {
+  color: #8360c2;
+}
+.bubble .t1,
+.bubble .t6 {
+  color: #139477;
+}
+.bubble .t2 {
+  color: #c85635;
+}
+.bubble .t4 {
+  color: #c43a7e;
+}
+.bubble time {
+  float: right;
+  font-size: 0.75rem;
+  color: #758491;
+  margin: 0.36rem 0 -0.11rem 0.65rem;
+  line-height: 1.25;
+}
+.bubble.own time {
+  color: #509952;
+}
 .bubble small {
+  font-size: 0.8rem;
+  color: #59667b;
   display: block;
-  font-size: 0.76rem;
-  color: #5d6c81;
-  margin-top: 0.14rem;
-  text-align: right;
+}
+.bubble .quote {
+  border-left: 3px solid #4099cf;
+  background: #4099cf15;
+  border-radius: 0.26rem;
+  padding: 0.32rem 0.54rem;
+  margin: 0.1rem 0 0.3rem;
+  font-size: 0.9rem;
+  max-width: 100%;
+  min-width: 0;
+}
+.bubble.own .quote {
+  border-color: #4eaa52;
+  background: #4eaa521c;
+}
+.bubble.own .quote b {
+  color: #2d863c;
+}
+.quote span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.mediaLabel {
+  display: flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-weight: 570;
+  font-size: 0.92rem;
+  color: #3472a0;
+}
+.mediaLabel svg {
+  height: 1.05rem;
+  width: 1.05rem;
 }
 .ownerOnly {
   display: flex;

@@ -103,10 +103,6 @@ async function selectClient(name) {
     }
   }
 }
-$("#clients").onclick = () => {
-  $("#preferences").showModal()
-  selectClient("codex")
-}
 $("#clientClose").onclick = () => $("#preferences").close()
 for (const button of document.querySelectorAll("[data-client]"))
   button.onclick = () => selectClient(button.dataset.client)
