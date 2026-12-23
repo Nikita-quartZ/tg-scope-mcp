@@ -6,7 +6,18 @@ from pydantic import Field
 
 from tg_scope.application.ports import Catalogue, Policies
 from tg_scope.application.reading import clean
-from tg_scope.domain.models import Card, Chat, Conflict, Denied, Grant, History, Key, Model, Policy
+from tg_scope.domain.models import (
+    Card,
+    Chat,
+    Conflict,
+    Denied,
+    Grant,
+    History,
+    Key,
+    Model,
+    Policy,
+    ReadMedia,
+)
 
 
 class Conversation(Model):
@@ -55,7 +66,8 @@ class Owner:
                     "date": clean(m.date, 64),
                     "text": clean(m.text, 4096),
                     "attachment": m.attachment,
-                    "media": clean(m.media_label, 40),
+                    "media_type": m.media_type,
+                    "duration": m.duration,
                     "id": m.id,
                     "reply": m.reply_to,
                     "day": clean(m.day, 64),
@@ -64,6 +76,16 @@ class Owner:
                 for m in rows
             ],
         }
+
+    async def recording(self, request: ReadMedia) -> dict[str, Any]:
+        from tg_scope.application.media import inspect_recording
+
+        chat = self.chats.get(request.chat)
+        if not chat or chat.peer_id == 777000:
+            raise Denied
+        return await inspect_recording(
+            self.catalogue, chat, request, lambda: self.chats.get(chat.key) == chat
+        )
 
     def snapshot(self) -> dict[str, Any]:
         policy = self.policies.load()

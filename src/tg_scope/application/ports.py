@@ -1,6 +1,6 @@
-from typing import Protocol
+from typing import Any, Protocol, runtime_checkable
 
-from tg_scope.domain.models import Chat, Message, Policy, Read
+from tg_scope.domain.models import Chat, Message, Policy, Read, ReadMedia
 
 
 class Reader(Protocol):
@@ -10,6 +10,17 @@ class Reader(Protocol):
 class Catalogue(Reader, Protocol):
     async def dialogs(self) -> list[Chat]: ...
     async def latest(self, chat: Chat) -> int: ...
+
+
+class Decoder(Protocol):
+    async def recognize(self, data: bytes, query: ReadMedia, kind: str) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class RecordingSource(Protocol):
+    decoder: Decoder
+
+    async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]: ...
 
 
 class Policies(Protocol):

@@ -18,7 +18,15 @@ from pydantic import ValidationError
 from tg_scope.application.profiles import Profiles
 from tg_scope.application.reading import Reading
 from tg_scope.application.review import Reviews
-from tg_scope.domain.models import AccessRequest, Busy, Denied, ModeRequest, Packet, WireRequest
+from tg_scope.domain.models import (
+    AccessRequest,
+    Busy,
+    Denied,
+    ModeRequest,
+    Packet,
+    ReadMedia,
+    WireRequest,
+)
 
 
 def peer_uid(fd: int) -> int:
@@ -83,7 +91,7 @@ async def listen(
                     else:
                         reply.cancel()
             else:
-                async with asyncio.timeout(25), gate:
+                async with asyncio.timeout(52 if isinstance(request, ReadMedia) else 25), gate:
                     output = await reading.run(request)
         except (Denied, ValidationError, ValueError):
             output = {"error": "access_denied"}
@@ -120,7 +128,9 @@ async def listen(
 
 async def call(path: Path, action: WireRequest) -> dict[str, Any]:
     try:
-        async with asyncio.timeout(59 if isinstance(action, (AccessRequest, ModeRequest)) else 30):
+        async with asyncio.timeout(
+            59 if isinstance(action, (AccessRequest, ModeRequest, ReadMedia)) else 30
+        ):
             reader, writer = await asyncio.open_unix_connection(path, limit=512 * 1024)
             try:
                 writer.write(action.model_dump_json().encode() + b"\n")

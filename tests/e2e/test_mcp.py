@@ -37,6 +37,7 @@ async def test_tools(path, policies):
             assert {t.name for t in tools} == {
                 "list_chats",
                 "request_access",
+                "read_media",
                 "request_client_mode",
                 "history",
                 "context",
@@ -175,6 +176,7 @@ async def test_native_codex_form_without_chat_grant_tools(tmp_path):
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert set(tools) == {
             "configure_codex",
+            "read_media",
             "list_chats",
             "history",
             "context",
@@ -206,6 +208,7 @@ async def test_native_codex_form_without_chat_grant_tools(tmp_path):
             "context",
             "search",
             "updates",
+            "read_media",
             "unrelated",
         }
 

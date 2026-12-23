@@ -86,7 +86,7 @@ async function api(method, data = {}) {
     state = await response.json()
     draft = structuredClone(state.grants)
     matchSelection()
-    $("#mode").textContent = state.demo ? "Демо-режим" : state.web ? "Telegram Web" : "Telegram API"
+    $(".logo").title = state.demo ? "Демо-режим" : state.web ? "Telegram Web" : "Telegram API"
     $("#webNotice").hidden = !state.web || !state.chats.length
     render()
     if (method === "view" && state.demo && selected) loadThread()
@@ -284,7 +284,7 @@ function readOption(chat) {
     "explain",
     saved === "legacy"
       ? accessText(key, saved)
-      : "Чтение включает поиск по переписке и просмотр соседних сообщений",
+      : "ИИ видит переписку, может искать по ней, расшифровывать голосовые и разбирать видео",
   )
   description.id = "readDescription"
   words.append(element("b", "", "Разрешить ИИ читать этот чат"), description)
@@ -342,7 +342,11 @@ function render() {
       "",
       "Сообщения с признаками паролей, кодов входа и токенов скрываются от ИИ. Фильтр может пропустить секрет",
     ),
-    element("p", "", "Ключи и сессия Telegram не передаются через MCP"),
+    element(
+      "p",
+      "",
+      "Для передачи кадров ИИ потребуется подтверждение в клиенте. Текст на изображениях не скрывается",
+    ),
   )
   panel.append(protection)
   const ops = state.legacy[key] || []
@@ -559,6 +563,132 @@ function messageDay(m) {
     ? "Сегодня"
     : d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })
 }
+const mediaNames = {
+  photo: ["Фото", "picture"],
+  video: ["Видео", "movie"],
+  round: ["Видеосообщение", "round"],
+  voice: ["Голосовое сообщение", "mic"],
+  audio: ["Аудио", "sound"],
+  sticker: ["Стикер", "sticker"],
+  document: ["Файл", "paperclip"],
+  gif: ["GIF", "movie"],
+  other: ["Вложение", "paperclip"],
+}
+function mediaDuration(seconds) {
+  if (!seconds) return ""
+  return Math.floor(seconds / 60) + "∶" + String(seconds % 60).padStart(2, "0")
+}
+function mediaCard(m, chat, valid) {
+  const kind = Object.hasOwn(mediaNames, m.media_type) ? m.media_type : "other"
+  const [title, symbol] = mediaNames[kind]
+  const voice = kind === "voice",
+    footage = ["video", "round"].includes(kind)
+  const box = element("section", "media " + kind)
+  const cover = element("div", "mediaCover")
+  const disc = element("span", "mediaIcon")
+  disc.append(icon(symbol))
+  const details = element("div", "mediaInfo")
+  details.append(element("b", "", title))
+  const duration = mediaDuration(m.duration)
+  if (voice) {
+    const bars = element("span", "voiceBars")
+    bars.setAttribute("aria-hidden", "true")
+    for (let i = 0; i < 39; i++) bars.append(element("i"))
+    details.append(bars)
+  }
+  if (duration) details.append(element("span", "length", duration))
+  cover.append(disc, details)
+  box.append(cover)
+  if ((voice || footage) && m.id) {
+    const button = element("button", "transcribe", voice ? "Расшифровать" : "Разобрать видео")
+    button.prepend(icon("transcript"))
+    const answer = element("div", "mediaAnswer")
+    answer.setAttribute("role", "status")
+    let start = 0
+    button.onclick = async () => {
+      if (button.disabled || !valid()) return
+      button.disabled = true
+      button.textContent = "Обрабатываю на устройстве…"
+      try {
+        const result = state.demo
+          ? {
+              chat,
+              message_id: m.id,
+              has_audio: true,
+              transcript: voice
+                ? "Демо · Можешь оставить чуть больше места между заголовком и кнопкой?"
+                : "Демо · Видно, что теперь заголовок помещается. Когда покажем сборку команде?",
+            }
+          : await local("recording", {
+              chat,
+              message_id: m.id,
+              start_seconds: start,
+              include_frames: footage,
+            })
+        if (!valid() || !box.isConnected) return
+        if (result.error) {
+          const issues = {
+            ffmpeg_missing: "Для расшифровки нужен FFmpeg",
+            model_missing: "Запусти «Настроить медиа.command» для установки Whisper",
+            media_too_large: "Запись слишком большая",
+            invalid_media_range: "Не удалось прочитать длительность записи",
+          }
+          throw Error(issues[result.error] || "Запись недоступна или превышает лимит 32 МБ")
+        }
+        answer.querySelector(".mediaError")?.remove()
+        if (result.redacted) {
+          answer.append(element("p", "", result.text))
+          button.hidden = true
+          return
+        }
+        if (result.chat !== chat || result.message_id !== m.id)
+          throw Error("Не удалось проверить запись")
+        if (result.frames?.length) {
+          const frames = element("div", "frames")
+          for (const [i, jpeg] of result.frames.entries()) {
+            const img = element("img")
+            img.src = "data:image/jpeg;base64," + jpeg
+            const moment = result.frame_seconds?.[i]
+            img.title = img.alt = Number.isFinite(moment)
+              ? "Кадр на " + moment + " с"
+              : "Кадр " + (i + 1)
+            frames.append(img)
+          }
+          answer.append(frames)
+        }
+        answer.append(
+          element(
+            "p",
+            "",
+            result.transcript || (result.has_audio ? "Речь не распознана" : "Видео без звука"),
+          ),
+        )
+        if (result.next_start_seconds) {
+          start = result.next_start_seconds
+          button.textContent = "Продолжить с " + mediaDuration(start)
+        } else button.hidden = true
+      } catch (e) {
+        if (!valid()) return
+        answer.querySelector(".mediaError")?.remove()
+        answer.append(
+          element(
+            "p",
+            "mediaError",
+            e.message === "Проверь заполненные поля и настройки доступа"
+              ? "У Telegram нет доступной записи"
+              : e.message,
+          ),
+        )
+        button.textContent = "Повторить"
+      } finally {
+        button.disabled = false
+        if (valid() && box.isConnected) box.scrollIntoView({ block: "nearest" })
+      }
+    }
+    box.append(answer, button)
+  }
+  return box
+}
 async function loadThread() {
   const key = selected,
     profile = activeProfile,
@@ -621,11 +751,7 @@ async function loadThread() {
         )
         bubble.append(quote)
       }
-      if (m.attachment) {
-        const label = element("div", "mediaLabel", m.media || "Вложение")
-        label.prepend(icon("paperclip"))
-        bubble.append(label)
-      }
+      if (m.attachment) bubble.append(mediaCard(m, key, valid))
       const body = element("p", "", m.text || (m.attachment ? "" : "Текст недоступен"))
       body.dir = "auto"
       if (m.truncated) body.append(element("small", "", "Сообщение сокращено"))

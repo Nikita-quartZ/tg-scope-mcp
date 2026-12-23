@@ -1,5 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg">
-<symbol id="logo" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#3659ec"/><path d="M8 18a10 10 0 0 1 10-10h2M28 18a10 10 0 0 1-10 10h-2" stroke="white" stroke-width="2.8" stroke-linecap="round" fill="none"/><path d="m11.8 19.1 12.5-7.5-5.1 13.5-2.4-5.2z" fill="white" stroke="white" stroke-linejoin="round"/></symbol>
+<symbol id="logo" viewBox="0 0 36 36"><circle cx="18" cy="18" r="18" fill="#2199dc"/><path d="m6.7 17.2 22-9-5 20.1-8.8-6.5 9.6-9.5-12.2 7.2z" fill="white"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="8.3" y="2" width="7.4" height="13" rx="3.7"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></symbol>
+<symbol id="movie" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol>
+<symbol id="picture" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m3 17 5-5 5 5 3-3 6 5"/><circle cx="15" cy="9" r="2"/></symbol>
+<symbol id="transcript" viewBox="0 0 24 24"><path d="M4 6h16M4 12h12M4 18h8"/></symbol>
+<symbol id="round" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/></symbol>
+<symbol id="sound" viewBox="0 0 24 24"><path d="M3 10v4m4-9v14m5-17v20m5-15v10m4-8v6"/></symbol>
+<symbol id="sticker" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-10 10c5 0 10-5 10-10zM12 22c4-1-1-10 10-10M7 10h1m6 0h1M8 15q2 2 4 1"/></symbol>
 <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
 <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></symbol>
 <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>

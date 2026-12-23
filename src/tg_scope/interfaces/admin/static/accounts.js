@@ -91,7 +91,7 @@ function setup(useWeb = true) {
   errorText()
   const locked = accountState.locked,
     known = accountState.known
-  $("#mode").textContent = "Telegram"
+  $(".logo").title = "Telegram"
   $("#auth").hidden = false
   $("main").hidden = $("#profiles").hidden = $("#add").hidden = true
   $("#entry").hidden = false
@@ -145,7 +145,7 @@ function waitForWeb() {
     $("#switchMode").hidden =
       true
   $("#profiles").hidden = $("#add").hidden = true
-  $("#mode").textContent = "Telegram Web"
+  $(".logo").title = "Telegram Web"
   $("#webWait").hidden = $("#cancel").hidden = false
   $("#securityText").textContent =
     "Для входа используй только окно Telegram Web. Не пересылай QR-код другим людям"
@@ -183,7 +183,7 @@ async function showAccounts(data) {
   if (data.clientsOnly) {
     document.title = "TG Scope · Клиенты MCP"
     $(".account").hidden = true
-    $("#mode").textContent = "Настройки MCP"
+    $(".logo").title = "Настройки MCP"
     $("#clientClose").hidden = true
     $("#preferences").classList.add("standalone")
     $("#preferences").show()

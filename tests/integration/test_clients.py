@@ -47,7 +47,7 @@ def test_codex_roundtrip_only_tg_scope(tmp_path):
         server = result["mcp_servers"]["tg-scope"]
         assert server["tools"]["list_chats"]["approval_mode"] == "approve"
         assert server["command"] == "/fake/tg-scope" and server["args"] == ["mcp"]
-        for tool in ["updates", "history", "context", "search"]:
+        for tool in ["updates", "history", "context", "search", "read_media"]:
             if mode == "deny":
                 assert tool in server["disabled_tools"]
             else:
@@ -139,7 +139,7 @@ def test_claude_only_changes_explicit_tg_scope_rules(tmp_path):
         assert "mcp__tg-scope__request_access" in permissions["ask"]
         assert "mcp__tg-scope__request_client_mode" in permissions["ask"]
         assert "mcp__tg-scope__configure_codex" not in permissions["ask"]
-        for tool in ["history", "context", "search", "updates"]:
+        for tool in ["history", "context", "search", "updates", "read_media"]:
             rule = "mcp__tg-scope__" + tool
             assert rule in permissions[mode]
             assert sum(rule in arr for arr in permissions.values()) == 1
@@ -203,3 +203,25 @@ def test_codex_has_only_native_configuration_control(tmp_path):
         assert "request_access" not in path.read_text()
         assert "request_client_mode" not in path.read_text()
         assert "configure_codex" in path.read_text()
+
+
+@pytest.mark.parametrize("old", ["deny", "ask", "allow"])
+def test_prior_reading_rule_cannot_be_bypassed_by_media(tmp_path, old):
+    config, path = setup_file(tmp_path)
+    previous = ["history", "search", "context", "updates"]
+    contents = EXAMPLE
+    if old == "deny":
+        contents = contents.replace('["unrelated"]', json.dumps(previous))
+    else:
+        mode = "prompt" if old == "ask" else "approve"
+        for name in previous:
+            contents += f'\n[mcp_servers.tg-scope.tools.{name}]\napproval_mode = "{mode}"\n'
+    path.write_text(contents)
+    assert config.codex_media_ready() == (old == "allow")
+    assert path.read_text() == contents
+    config.run(
+        ClientEdit(
+            client="codex", edits={"reading": "ask"}, version=config.version(path), confirmed=True
+        )
+    )
+    assert config.codex_media_ready()

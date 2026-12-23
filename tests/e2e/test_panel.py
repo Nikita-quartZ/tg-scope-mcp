@@ -62,6 +62,12 @@ async def test_browser(tmp_path):
         await expect(page.locator("#messages")).to_contain_text("DEMO-42")
         if os.getenv("PANEL_SCREENSHOT"):
             await page.screenshot(path=os.environ["PANEL_SCREENSHOT"], full_page=True)
+        await expect(page.locator(".media.photo")).to_have_count(1)
+        await expect(page.locator(".media.round")).to_have_count(1)
+        await page.locator(".media.voice button").click()
+        await expect(page.locator(".media.voice .mediaAnswer")).to_contain_text("заголовком")
+        await page.locator(".media.video button").click()
+        await expect(page.locator(".media.video .mediaAnswer")).to_contain_text("сборку")
         await page.locator("#allowed").click()
         await expect(page.locator(".chat")).to_have_count(3)
         await page.locator("#all").click()
@@ -210,7 +216,8 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
         login_windows = []
         paths = []
 
-        async def simulated_browser(engine, folder, visible):
+        async def simulated_browser(engine, folder, visible, downloads=None):
+            assert visible or downloads.is_dir()
             ctx = await browser.new_context()
             paths.append((folder, visible))
             body = WEB_QR if visible else WEB_PAGE
@@ -530,6 +537,7 @@ async def test_client_config_and_button_from_stdio(tmp_path, monkeypatch):
                     "context",
                     "search",
                     "updates",
+                    "read_media",
                     "request_access",
                     "request_client_mode",
                 ]

@@ -20,6 +20,7 @@ broker = [
     "uvicorn>=0.38,<1",
     "segno>=1.6,<2",
     "playwright>=1.55,<2",
+    "pywhispercpp>=1.5.1,<2",
 ]
 
 [project.scripts]

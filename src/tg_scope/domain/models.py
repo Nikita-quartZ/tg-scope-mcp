@@ -49,6 +49,14 @@ class Updates(Model):
     limit: Count = 15
 
 
+class ReadMedia(Model):
+    op: Literal["read_media"] = "read_media"
+    chat: Key
+    message_id: Positive
+    start_seconds: Annotated[int, Field(ge=0, le=3600)] = 0
+    include_frames: bool = False
+
+
 class AccessRequest(Model):
     op: Literal["request_access"] = "request_access"
     action: Literal["grant", "revoke"]
@@ -64,7 +72,7 @@ class ModeRequest(Model):
 
 
 type Read = History | Search | Context | Updates
-type Request = ListChats | Read
+type Request = ListChats | Read | ReadMedia
 type WireRequest = Annotated[Request | AccessRequest | ModeRequest, Field(discriminator="op")]
 
 
@@ -132,6 +140,13 @@ class Policy(Model):
         return self
 
 
+type MediaType = Literal[
+    "voice", "video", "round", "photo", "sticker", "audio", "document", "gif", "other"
+]
+RECORDINGS = frozenset({"voice", "video", "round"})
+MAX_RECORDING = 32 * 1024 * 1024
+
+
 class Message(Model):
     peer_id: int
     id: Positive
@@ -141,7 +156,8 @@ class Message(Model):
     text: str
     reply_to: Positive | None = None
     day: str = Field(default="", exclude=True)
-    media_label: str = Field(default="", exclude=True)
+    media_type: MediaType | None = None
+    duration: Annotated[int, Field(ge=0, le=86400)] | None = None
     attachment: bool = False
     truncated: bool = False
 

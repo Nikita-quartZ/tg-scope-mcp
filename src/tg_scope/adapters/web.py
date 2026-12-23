@@ -5,25 +5,30 @@ import os
 import secrets
 import shutil
 import sys
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_OID, uuid5
 
-from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
+from playwright.async_api import BrowserContext, Download, Page, Playwright, async_playwright
 from pydantic import Field
 
+from tg_scope.adapters import recognition
 from tg_scope.adapters.storage import private_directory, read_private, write_private
 from tg_scope.application.owner import Owner
 from tg_scope.application.profiles import Profile, Profiles
 from tg_scope.application.reading import Reading, clean
 from tg_scope.domain.models import (
+    MAX_RECORDING,
+    RECORDINGS,
     Card,
     Chat,
     Conflict,
     Denied,
     Grant,
+    History,
     Message,
     Model,
     Policy,
@@ -137,7 +142,9 @@ def safe_page(page: Page) -> bool:
     )
 
 
-async def browser(engine: Playwright, folder: Path, visible: bool) -> BrowserContext:
+async def browser(
+    engine: Playwright, folder: Path, visible: bool, downloads: Path | None = None
+) -> BrowserContext:
     private_directory(folder)
     channel = (
         "chrome"
@@ -149,7 +156,8 @@ async def browser(engine: Playwright, folder: Path, visible: bool) -> BrowserCon
         channel=channel,
         headless=not visible,
         chromium_sandbox=True,
-        accept_downloads=False,
+        accept_downloads=not visible and downloads is not None,
+        downloads_path=downloads,
         viewport={"width": 1180, "height": 850},
         args=["--disable-notifications", "--no-default-browser-check"],
     )
@@ -164,15 +172,67 @@ async def browser(engine: Playwright, folder: Path, visible: bool) -> BrowserCon
         raise
 
 
+async def remove_download(download: Download) -> None:
+    with suppress(Exception):
+        await download.cancel()
+    with suppress(Exception):
+        await download.delete()
+
+
+def check_download_size(directory: Path) -> None:
+    for entry in directory.iterdir():
+        with suppress(FileNotFoundError):
+            if entry.stat().st_size > MAX_RECORDING:
+                raise ValueError("media_too_large")
+
+
+def validate_file(path: Path, directory: Path | None) -> Path:
+    if directory is not None and path.resolve().parent != directory.resolve():
+        raise Denied
+    if not 0 < path.stat().st_size <= MAX_RECORDING:
+        raise ValueError("media_too_large")
+    return path
+
+
+async def checked_path(download: Download, directory: Path | None) -> Path:
+    # Chrome пишет под случайным именем. Проверяем весь временный каталог этого профиля
+    task = asyncio.create_task(download.path())
+    try:
+        while not task.done():
+            if directory is not None:
+                await asyncio.to_thread(check_download_size, directory)
+            await asyncio.wait([task], timeout=0.08)
+        return await asyncio.to_thread(validate_file, task.result(), directory)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 class WebSource:
-    def __init__(self, page: Page, link: WebLink, rights: LiveRights) -> None:
+    decoder = recognition
+
+    def __init__(
+        self, page: Page, link: WebLink, rights: LiveRights, downloads: Path | None = None
+    ) -> None:
         self.cards: dict[str, Card] = {}
         self.page = page
         self.link = link
         self.rights = rights
         self.interrupted = False
         self.lock = asyncio.Lock()
+        self.downloads = downloads
+        self.pending_file: asyncio.Future[Download] | None = None
         page.on("close", lambda _: self.disable())
+        page.on("download", self.on_download)
+
+    async def on_download(self, item: Download) -> None:
+        waiting = self.pending_file
+        if waiting is None or waiting.done():
+            # Запоздавшая или незапрошенная загрузка
+            await remove_download(item)
+        else:
+            waiting.set_result(item)
 
     def disable(self) -> None:
         self.rights.enabled = False
@@ -202,7 +262,7 @@ class WebSource:
             found: dict[int, Chat] = {}
             positions: dict[int, float] = {}
             cards: dict[str, Card] = {}
-            # Telegram использует виртуальный список. Читаем только подписи, не превью
+            # Telegram использует виртуальный список. Читаем подписи и превью для панели
             await listing.evaluate("(n)=>n.scrollTop=0")
             stable = 0
             try:
@@ -285,6 +345,78 @@ class WebSource:
         raise Denied
 
     async def fetch(self, chat: Chat, request: Read) -> list[Message]:
+        async with self.lock:
+            return await self._messages(chat, request)
+
+    async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        from tg_scope.application.privacy import sensitive
+
+        async with self.lock:
+            rows = await self._messages(chat, History(chat=chat.key))
+            matches = [row for row in rows if row.id == message_id and row.peer_id == chat.peer_id]
+            if len(matches) != 1 or matches[0].media_type not in RECORDINGS:
+                raise Denied
+            msg = matches[0]
+            if sensitive(msg.text):
+                return msg, b""
+            page = self.page
+            row = page.locator(
+                f'#MiddleColumn .MessageList:visible .Message[data-message-id="{message_id}"]:visible'
+            )
+            menu = page.locator(".MenuItem:visible:has(.icon-download)")
+
+            async def verify() -> None:
+                await self.ensure()
+                proof = page.locator(
+                    f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]:visible'
+                )
+                if (
+                    page.url != f"{URL}#{chat.peer_id}"
+                    or await proof.count() != 1
+                    or await row.count() != 1
+                    or await page.locator("#MiddleColumn .MessageList:visible").count() != 1
+                    or await row.evaluate(
+                        "node=>node.matches('.is-protected,.is-ephemeral') || !!node.querySelector('.protector,.media-spoiler,.ephemeral-header,.Album,.message-album,.one-time-media')"
+                    )
+                ):
+                    raise Denied
+
+            await verify()
+            if await menu.count():
+                raise Denied
+            target = row.locator(".message-content").first
+            if not await target.count():
+                target = row
+            future = asyncio.get_running_loop().create_future()
+            try:
+                await target.click(button="right", timeout=2400)
+                await menu.wait_for(state="visible", timeout=2200)
+                await verify()
+                self.pending_file = future
+                await menu.click(timeout=2200)
+                download = await asyncio.wait_for(future, 12)
+                if not download.url.startswith(
+                    ("blob:https://web.telegram.org/", "https://web.telegram.org/a/")
+                ):
+                    raise Denied
+                path = await checked_path(download, self.downloads)
+                await verify()
+                body = await asyncio.to_thread(path.read_bytes)
+                await verify()
+                return msg, body
+            except Denied:
+                raise
+            except Exception:
+                raise ValueError("media_unavailable") from None
+            finally:
+                self.pending_file = None
+                if future.done() and not future.cancelled():
+                    await remove_download(future.result())
+                with suppress(Exception):
+                    if await menu.count():
+                        await page.keyboard.press("Escape")
+
+    async def _messages(self, chat: Chat, request: Read) -> list[Message]:
         if (
             chat.key != self.key(chat.peer_id)
             or request.chat != chat.key
@@ -292,82 +424,88 @@ class WebSource:
             or isinstance(request, Updates)
         ):
             raise Denied
-        async with self.lock:
-            await self.ensure()
-            page = self.page
-            # Новый документ исключает сообщения предыдущего чата во время анимации перехода
-            self.interrupted = True
-            await page.goto("about:blank", timeout=2500)
-            await page.goto(f"{URL}#{chat.peer_id}", wait_until="domcontentloaded", timeout=12500)
-            self.interrupted = False
-            await self.ensure()
-            proof = (
-                f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]'
+        await self.ensure()
+        page = self.page
+        # Новый документ исключает сообщения предыдущего чата во время анимации перехода
+        self.interrupted = True
+        await page.goto("about:blank", timeout=2500)
+        await page.goto(f"{URL}#{chat.peer_id}", wait_until="domcontentloaded", timeout=12500)
+        self.interrupted = False
+        await self.ensure()
+        proof = f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]'
+        await page.locator(proof).first.wait_for(state="visible", timeout=6500)
+        await page.locator(BUBBLES + ", #MiddleColumn .MessageList .empty").first.wait_for(
+            state="attached", timeout=3500
+        )
+        # Telegram сначала рисует одно сообщение из кеша, затем добавляет остальную ленту
+        previous: list[str] | None = None
+        stable = 0
+        for step in range(13):
+            await asyncio.sleep(0.2)
+            ids = await page.locator(BUBBLES).evaluate_all(
+                "nodes=>nodes.map(n=>n.dataset.messageId)"
             )
-            await page.locator(proof).first.wait_for(state="visible", timeout=6500)
-            await page.locator(BUBBLES + ", #MiddleColumn .MessageList .empty").first.wait_for(
-                state="attached", timeout=3500
-            )
-            # Telegram сначала рисует одно сообщение из кеша, затем добавляет остальную ленту
-            previous: list[str] | None = None
-            stable = 0
-            for step in range(13):
-                await asyncio.sleep(0.2)
-                ids = await page.locator(BUBBLES).evaluate_all(
-                    "nodes=>nodes.map(n=>n.dataset.messageId)"
+            stable = stable + 1 if ids == previous else 0
+            if stable >= 2 and (len(ids) >= 12 or step >= 5):
+                break
+            previous = ids
+        await self.ensure()
+        data = await page.evaluate(
+            """({peer,selector,proof})=>{
+          if(location.origin!=='https://web.telegram.org' || location.pathname!=='/a/' || location.search ||
+             location.hash!=='#'+peer || document.querySelectorAll(proof).length!==1 ||
+             !document.querySelector(proof).getClientRects().length)return null;
+          const visible = [...document.querySelectorAll('#MiddleColumn .MessageList')].filter(n=>n.getClientRects().length);
+          if(visible.length!==1)return null;
+          const result=[];
+          for (const node of document.querySelectorAll(selector)) {
+            if (!visible[0].contains(node) || !node.getClientRects().length || node.matches('.is-protected,.is-ephemeral')||node.querySelector('.ephemeral-header,.one-time-media')) continue;
+            const id=Number(node.dataset.messageId);
+            if(!Number.isSafeInteger(id)||id<=0||id>2147483647)continue;
+            const body=node.querySelector('.text-content')||node.querySelector('.message-text,.MessageText,[data-testid="message-text"]');
+            const clone=body?.cloneNode(true);
+            clone?.querySelectorAll('.MessageMeta,.message-meta,[data-testid="message-meta"],.Reactions,.spoiler,script,style').forEach(x=>x.remove());
+            clone?.querySelectorAll('br').forEach(x=>x.replaceWith(String.fromCharCode(10)));
+            clone?.querySelectorAll('img.emoji,img.custom-emoji').forEach(x=>x.replaceWith(x.alt||''));
+            const mine=node.classList.contains('own');
+            const group=node.closest('.sender-group-container');
+            const sender=node.querySelector('.message-title-name,.sender-title,.message-title .fullName')?.innerText
+                ||group?.querySelector('.message-title-name,.sender-title')?.innerText||'';
+            const date=node.querySelector('.message-time,.MessageMeta .time,time')?.innerText||'';
+            const day=node.closest('.MessageList .message-date-group,.MessageList .MessageListItem-group,.MessageList .message-group-date')?.querySelector('.sticky-date-text,.sticky-date,.date,.message-date')?.innerText||'';
+            const media=[['.RoundVideo,.round-video-host','round'],
+              ['.voice-duration,.waveform-wrapper,.Voice,.voice-message','voice'],
+              ['.Sticker,.sticker-media:not(.emoji),.sticker','sticker'],
+              ['.Video,.media-inner video,.media-inner .message-media-duration,.media-inner.dark .icon-play','video'],
+              ['.Photo,.media-inner img,.media-inner canvas','photo'],
+              ['.Document','document'],['.Audio','audio'],['.media-inner','other']]
+              .find(([selector])=>node.querySelector(selector));
+            const time=node.querySelector('.voice-duration,.message-media-duration,.Audio .duration')?.innerText||'';
+            const parts=time.match(/[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?/g)?.pop()?.split(':');
+            const duration=parts?.reduce((t,n)=>t*60+Number(n),0);
+            result.push({id,mine,sender,date,day,text:clone?.textContent?.trim()||'',
+               duration:duration && duration<86400?duration:null,media_type:media?.[1]||null,attachment:!!media});
+          }
+          return result;
+        }""",
+            {"peer": str(chat.peer_id), "selector": BUBBLES, "proof": proof},
+        )
+        await self.ensure()
+        if data is None:
+            raise Denied
+        results = []
+        for item in data:
+            if (
+                isinstance(request, Search)
+                and request.query.casefold() not in item["text"].casefold()
+            ):
+                continue
+            if not item["sender"]:
+                item["sender"] = (
+                    "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
                 )
-                stable = stable + 1 if ids == previous else 0
-                if stable >= 2 and (len(ids) >= 12 or step >= 5):
-                    break
-                previous = ids
-            await self.ensure()
-            data = await page.evaluate(
-                """({peer,selector,proof})=>{
-              if(location.origin!=='https://web.telegram.org' || location.pathname!=='/a/' || location.search ||
-                 location.hash!=='#'+peer || document.querySelectorAll(proof).length!==1 ||
-                 !document.querySelector(proof).getClientRects().length)return null;
-              const visible = [...document.querySelectorAll('#MiddleColumn .MessageList')].filter(n=>n.getClientRects().length);
-              if(visible.length!==1)return null;
-              const result=[];
-              for (const node of document.querySelectorAll(selector)) {
-                if (!visible[0].contains(node) || !node.getClientRects().length || node.classList.contains('is-protected')) continue;
-                const id=Number(node.dataset.messageId);
-                if(!Number.isSafeInteger(id)||id<=0||id>2147483647)continue;
-                const body=node.querySelector('.text-content')||node.querySelector('.message-text,.MessageText,[data-testid="message-text"]');
-                const clone=body?.cloneNode(true);
-                clone?.querySelectorAll('.MessageMeta,.message-meta,[data-testid="message-meta"],.Reactions,.spoiler,script,style').forEach(x=>x.remove());
-                clone?.querySelectorAll('br').forEach(x=>x.replaceWith(String.fromCharCode(10)));
-                clone?.querySelectorAll('img.emoji,img.custom-emoji').forEach(x=>x.replaceWith(x.alt||''));
-                const mine=node.classList.contains('own');
-                const group=node.closest('.sender-group-container');
-                const sender=node.querySelector('.message-title-name,.sender-title,.message-title .fullName')?.innerText
-                    ||group?.querySelector('.message-title-name,.sender-title')?.innerText||'';
-                const date=node.querySelector('.message-time,.MessageMeta .time,time')?.innerText||'';
-                const day=node.closest('.MessageList .message-date-group,.MessageList .MessageListItem-group,.MessageList .message-group-date')?.querySelector('.sticky-date-text,.sticky-date,.date,.message-date')?.innerText||'';
-                const media=[['.Voice,.voice-message','Голосовое сообщение'],['.Sticker,.sticker','Стикер'],['.Video,.media-inner video','Видео'],['.Photo,.media-inner img','Фото'],['.Document','Файл'],['.Audio','Аудио'],['.media-inner','Вложение']].find(([selector])=>node.querySelector(selector));
-                result.push({id,mine,sender,date,day,text:clone?.textContent?.trim()||'',
-                   media_label:media?.[1]||'',attachment:!!media});
-              }
-              return result;
-            }""",
-                {"peer": str(chat.peer_id), "selector": BUBBLES, "proof": proof},
-            )
-            await self.ensure()
-            if data is None:
-                raise Denied
-            results = []
-            for item in data:
-                if (
-                    isinstance(request, Search)
-                    and request.query.casefold() not in item["text"].casefold()
-                ):
-                    continue
-                if not item["sender"]:
-                    item["sender"] = (
-                        "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
-                    )
-                results.append(Message(peer_id=chat.peer_id, **item))
-            return results
+            results.append(Message(peer_id=chat.peer_id, **item))
+        return results
 
 
 class WebAccounts:
@@ -410,14 +548,21 @@ class WebAccounts:
     async def attach(self, link: WebLink) -> None:
         folder = self.root / link.key
         private_directory(folder)
-        context = await browser(await self.driver(), folder / "browser", False)
+        scratch = tempfile.TemporaryDirectory(prefix="tg-scope-download-")
+        downloads = Path(scratch.name)
+        try:
+            context = await browser(await self.driver(), folder / "browser", False, downloads)
+        except BaseException:
+            scratch.cleanup()
+            raise
+        context.on("close", lambda _: scratch.cleanup())
         try:
             page = context.pages[0]
             await page.locator(DIALOGS).first.wait_for(state="visible", timeout=30000)
             if not safe_page(page) or await page.locator(LOGIN).first.is_visible():
                 raise WebError("expired")
             rights = LiveRights(link, folder)
-            source = WebSource(page, link, rights)
+            source = WebSource(page, link, rights, downloads)
             owner = Owner(source, rights, False, web=True)
             if rights.pending:
                 await owner.view()

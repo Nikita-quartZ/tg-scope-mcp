@@ -42,7 +42,7 @@ async def preferences(
         async with asyncio.timeout(50):
             choice = await context.session.elicit_form(
                 "Настроить TG Scope для Codex? Выбери правила и подтверди сохранение. "
-                "Чтение включает историю, поиск, контекст и обновления. "
+                "Чтение включает историю, поиск, контекст, обновления и разбор записей. "
                 "Правила применятся во всех проектах после перезапуска Codex. "
                 "Аккаунты и чаты выбираются в TG Scope и останутся без изменений",
                 {"type": "object", "properties": props, "required": list(FIELDS)},

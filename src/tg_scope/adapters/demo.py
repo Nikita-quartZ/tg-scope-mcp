@@ -5,6 +5,7 @@ from tg_scope.domain.models import (
     Chat,
     Context,
     Grant,
+    MediaType,
     Message,
     Policy,
     Read,
@@ -67,6 +68,15 @@ CONVERSATION = [
 ]
 
 
+EXAMPLES: dict[int, tuple[MediaType, int | None]] = {
+    23: ("round", 8),
+    27: ("sticker", None),
+    32: ("photo", None),
+    35: ("voice", 11),
+    37: ("video", 34),
+}
+
+
 def example() -> Policy:
     return Policy(
         account=0,
@@ -112,6 +122,7 @@ class Demo:
                 continue
             if isinstance(request, Context) and abs(i - request.message_id) > request.radius:
                 continue
+            media = EXAMPLES.get(i)
             rows.append(
                 Message(
                     peer_id=chat.peer_id,
@@ -120,6 +131,9 @@ class Demo:
                     sender=name,
                     mine=name == "Я",
                     text=text,
+                    media_type=media[0] if media else None,
+                    duration=media[1] if media else None,
+                    attachment=bool(media),
                     reply_to={12: 11, 20: 18, 29: 28, 34: 32, 36: 35}.get(i),
                 )
             )

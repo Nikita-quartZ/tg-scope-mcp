@@ -14,13 +14,17 @@ from uuid import NAMESPACE_OID, uuid5
 from telethon import TelegramClient, errors, types, utils
 from telethon.sessions import StringSession
 
+from tg_scope.adapters import recognition
 from tg_scope.adapters.vault import Account, Vault
 from tg_scope.domain.models import (
+    MAX_RECORDING,
+    RECORDINGS,
     Busy,
     Card,
     Chat,
     Context,
     Denied,
+    MediaType,
     Message,
     Read,
     Search,
@@ -101,6 +105,25 @@ def message(row: Any, chat: Chat) -> Message:
     reply = getattr(row, "reply_to", None)
     external = getattr(reply, "reply_to_peer_id", None)
     text = row.message or ""
+    media_type: MediaType | None = None
+    if row.media:
+        media_type = "other"
+        for attr, label in (
+            ("video_note", "round"),
+            ("voice", "voice"),
+            ("sticker", "sticker"),
+            ("gif", "gif"),
+            ("video", "video"),
+            ("photo", "photo"),
+            ("audio", "audio"),
+            ("document", "document"),
+        ):
+            if getattr(row, attr, None):
+                from typing import cast
+
+                media_type = cast(MediaType, label)
+                break
+    duration = getattr(getattr(row, "file", None), "duration", None)
     return Message(
         peer_id=chat.peer_id,
         id=row.id,
@@ -110,10 +133,16 @@ def message(row: Any, chat: Chat) -> Message:
         text=text,
         reply_to=None if external else getattr(reply, "reply_to_msg_id", None),
         attachment=bool(row.media),
+        media_type=media_type,
+        duration=int(duration)
+        if isinstance(duration, (int, float)) and 0 < duration < 86400
+        else None,
     )
 
 
 class Telegram:
+    decoder = recognition
+
     def __init__(self, client: TelegramClient, account: Account) -> None:
         self.client = client
         self.account = account
@@ -158,6 +187,44 @@ class Telegram:
         if recent and recent[0].chat_id != chat.peer_id:
             raise Denied
         return recent[0].id if recent else 0
+
+    async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        from tg_scope.application.privacy import sensitive
+
+        entity = peer(chat)
+        try:
+            row = await self.client.get_messages(entity, ids=message_id)
+            if (
+                not row
+                or row.id != message_id
+                or row.chat_id != chat.peer_id
+                or getattr(row, "noforwards", False)
+                or getattr(row, "ttl_period", None)
+                or getattr(row.media, "ttl_seconds", None)
+                or getattr(row, "spoiler", False)
+                or getattr(row.media, "spoiler", False)
+            ):
+                raise Denied
+            if getattr(await self.client.get_entity(entity), "noforwards", False):
+                raise Denied
+            msg = message(row, chat)
+            if msg.media_type not in RECORDINGS or not row.document:
+                raise Denied
+            if sensitive(msg.text):
+                return msg, b""
+            size = row.document.size
+            if not 0 < size <= MAX_RECORDING:
+                raise ValueError
+            body = bytearray()
+            async for chunk in self.client.iter_download(row.document):
+                if len(body) + len(chunk) > size:
+                    raise ValueError
+                body.extend(chunk)
+            if len(body) != size:
+                raise ValueError
+            return msg, bytes(body)
+        except errors.FloodWaitError:
+            raise Busy from None
 
     async def fetch(self, chat: Chat, request: Read) -> list[Message]:
         entity = peer(chat)

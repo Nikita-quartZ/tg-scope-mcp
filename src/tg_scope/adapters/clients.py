@@ -18,7 +18,7 @@ from tg_scope.domain.models import Conflict, Denied, Model, ModeRequest
 
 GROUPS = {
     "listing": ("list_chats",),
-    "reading": ("history", "search", "context", "updates"),
+    "reading": ("history", "search", "context", "updates", "read_media"),
     "changes": ("request_access", "request_client_mode"),
 }
 type Group = Literal["listing", "reading", "changes"]
@@ -146,6 +146,31 @@ class ClientSettings:
             codex_home=Path(os.environ.get("CODEX_HOME") or home / ".codex"),
             claude_home=Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude"),
         )
+
+    def codex_media_ready(self) -> bool:
+        """Старые запреты и запросы подтверждения действуют до обновления группы чтения"""
+        path = self.paths["codex"]
+        if not path.exists():
+            return True
+        try:
+            self.version(path)
+            server = tomlkit.parse(path.read_text()).get("mcp_servers", {}).get("tg-scope", {})
+            blocked = set(strings(server.get("disabled_tools", [])))
+            if "read_media" in blocked or not server.get("enabled", True):
+                return False
+            if "enabled_tools" in server:
+                return "read_media" in strings(server["enabled_tools"])
+            tools = server.get("tools", {})
+            if "read_media" in tools:
+                return True
+            legacy = set(GROUPS["reading"]) - {"read_media"}
+            if legacy <= blocked:
+                return False
+            if server.get("default_tools_approval_mode") == "prompt":
+                return True
+            return not all(tools.get(name, {}).get("approval_mode") == "prompt" for name in legacy)
+        except Exception:
+            return False
 
     @staticmethod
     def version(path: Path) -> str:

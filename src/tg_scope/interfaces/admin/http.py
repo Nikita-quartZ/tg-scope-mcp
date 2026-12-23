@@ -16,7 +16,7 @@ from tg_scope.adapters.accounts import Accounts, LoginIssue
 from tg_scope.adapters.clients import Client, ClientEdit, ClientSettings
 from tg_scope.application.owner import Change, Conversation, Owner
 from tg_scope.application.review import Decision, Reviews
-from tg_scope.domain.models import Conflict, Denied, History, Updates
+from tg_scope.domain.models import Conflict, Denied, History, ReadMedia, Updates
 
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
@@ -158,7 +158,7 @@ def application(
                     and (not isinstance(owner, Accounts) or not owner.profiles.items)
                 ):
                     ready.set()
-                if route not in ("view", "save", "sample", "conversation"):
+                if route not in ("view", "save", "sample", "conversation", "recording"):
                     if isinstance(owner, Accounts):
                         return JSONResponse(await owner.auth(route, data), headers=HEADERS)
                     if route == "status":
@@ -175,6 +175,8 @@ def application(
                     result = await current.view()
                     if ready is not None:
                         ready.set()
+                elif route == "recording":
+                    result = await current.recording(ReadMedia.model_validate_json(data))
                 elif route == "conversation":
                     result = await current.conversation(Conversation.model_validate_json(data))
                 elif route == "save":

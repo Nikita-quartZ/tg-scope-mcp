@@ -1,7 +1,7 @@
 "use strict"
 const groups = {
   listing: ["list_chats"],
-  reading: ["history", "search", "context", "updates"],
+  reading: ["history", "search", "context", "updates", "read_media"],
   changes: ["request_access", "request_client_mode"],
 }
 const labels = {

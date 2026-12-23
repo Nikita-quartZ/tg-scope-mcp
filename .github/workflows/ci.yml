@@ -37,5 +37,5 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           .venv/bin/playwright install --with-deps chromium --only-shell
-          BROWSER_TESTS=1 .venv/bin/pytest -q tests/e2e/test_panel.py
+          BROWSER_TESTS=1 .venv/bin/pytest -q tests/e2e/test_panel.py tests/e2e/test_recording.py
       - run: uv build --wheel
