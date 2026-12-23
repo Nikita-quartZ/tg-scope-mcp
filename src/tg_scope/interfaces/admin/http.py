@@ -14,7 +14,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from tg_scope.adapters.accounts import Accounts, LoginIssue
-from tg_scope.application.owner import Change, Owner
+from tg_scope.application.owner import Change, Conversation, Owner
 from tg_scope.domain.models import Conflict, Denied, History, Updates
 
 STATIC = Path(__file__).parent / "static"
@@ -105,9 +105,13 @@ def application(
                 data.extend(part)
             async with asyncio.timeout(120):
                 route = request.path_params["operation"]
-                if route == "status" and ready is not None:
+                if (
+                    route == "status"
+                    and ready is not None
+                    and (not isinstance(owner, Accounts) or not owner.profiles.items)
+                ):
                     ready.set()
-                if route not in ("view", "save", "sample"):
+                if route not in ("view", "save", "sample", "conversation"):
                     if isinstance(owner, Accounts):
                         return JSONResponse(await owner.auth(route, data), headers=HEADERS)
                     if route == "status":
@@ -122,6 +126,10 @@ def application(
                     reader = None
                 if route == "view":
                     result = await current.view()
+                    if ready is not None:
+                        ready.set()
+                elif route == "conversation":
+                    result = await current.conversation(Conversation.model_validate_json(data))
                 elif route == "save":
                     result = await current.change(Change.model_validate_json(data))
                 else:

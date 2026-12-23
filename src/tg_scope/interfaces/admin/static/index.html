@@ -11,14 +11,37 @@
   </head>
   <body>
     <header>
-      <div class="width bar">
+      <div class="bar">
         <div class="logo">
           <svg><use href="/icons.svg#logo" /></svg>TG Scope
         </div>
+        <span class="mode" id="mode">Подключение</span>
         <div class="right">
-          <select id="profiles" aria-label="Аккаунт Telegram" hidden></select>
-          <button id="add" hidden>+ Аккаунт</button>
-          <span class="mode" id="mode">Подключение</span><span class="status"><i></i>Локально</span>
+          <div class="sizing">
+            <button
+              id="scale"
+              aria-expanded="false"
+              aria-controls="sizes"
+              aria-label="Размер текста"
+              title="Размер текста"
+            >
+              Аа
+            </button>
+            <div id="sizes" hidden>
+              <b>Размер текста</b>
+              <button data-scale="default" aria-pressed="true">Компактный</button>
+              <button data-scale="large" aria-pressed="false">Обычный</button>
+              <button data-scale="xl" aria-pressed="false">Крупный</button>
+            </div>
+          </div>
+          <label class="account"
+            ><svg><use href="/icons.svg#user" /></svg
+            ><select id="profiles" aria-label="Аккаунт Telegram" hidden></select
+            ><svg><use href="/icons.svg#down" /></svg
+          ></label>
+          <button id="add" hidden aria-label="Добавить аккаунт" title="Добавить аккаунт">
+            <svg><use href="/icons.svg#plus" /></svg><span>Добавить аккаунт</span>
+          </button>
         </div>
       </div>
     </header>
@@ -26,12 +49,10 @@
       <div class="connect">
         <svg class="brand"><use href="/icons.svg#logo" /></svg>
         <h1 id="authTitle">Подключить Telegram</h1>
-        <p id="intro">
-          Ключи приложения нужны один раз. Каждый аккаунт подключается отдельно по QR-коду
-        </p>
-        <form id="entry" autocomplete="off">
+        <p id="intro">Открываем локальную панель…</p>
+        <form id="entry" autocomplete="off" hidden>
           <label id="aliasLabel"
-            >Название аккаунта для ИИ<input
+            >Название аккаунта<input
               id="alias"
               placeholder="Например, рабочий"
               maxlength="38"
@@ -129,50 +150,105 @@
         </div>
       </div>
     </section>
-    <main class="width" hidden>
-      <div class="heading">
-        <div>
-          <h1>Доступ к чатам</h1>
-          <p>Выбери, какие сообщения из Telegram сможет читать ИИ</p>
-        </div>
-        <div class="actions">
-          <button id="preview" disabled>
-            <svg><use href="/icons.svg#eye" /></svg>Что видит ИИ
-          </button>
-          <button id="save" class="blue" disabled>
-            <svg><use href="/icons.svg#check" /></svg><span>Сохранить</span>
-          </button>
-        </div>
-      </div>
-      <div id="notice" role="status" hidden></div>
-      <div id="webNotice" class="tip" hidden>
-        Telegram Web показывает только загруженную часть переписки. Открытие диалога может отметить
-        сообщения прочитанными. После перезапуска службы доступ нужно выдать заново
+    <main hidden>
+      <div class="notifications">
+        <div id="notice" role="status" hidden></div>
       </div>
       <section class="workspace">
         <aside aria-label="Список чатов">
           <div class="filters">
-            <label class="search"
-              ><svg><use href="/icons.svg#search" /></svg
-              ><input type="search" id="filter" placeholder="Найти чат" aria-label="Найти чат"
-            /></label>
+            <div class="row">
+              <h1>Чаты</h1>
+              <select id="order" aria-label="Порядок чатов">
+                <option value="recent">Недавние</option>
+                <option value="name">По названию</option>
+              </select>
+              <button id="reload" aria-label="Обновить чаты" title="Обновить чаты">
+                <svg><use href="/icons.svg#refresh" /></svg>
+              </button>
+            </div>
+            <label class="search">
+              <svg><use href="/icons.svg#search" /></svg>
+              <input
+                type="search"
+                autocomplete="off"
+                id="filter"
+                placeholder="Найти чат"
+                aria-label="Найти чат"
+                aria-keyshortcuts="Meta+k Control+k"
+              />
+              <kbd>⌘ K</kbd>
+            </label>
             <div class="tabs">
-              <button id="all" aria-pressed="true">Все чаты <span></span></button>
+              <button id="all" aria-pressed="true">Все <span></span></button>
               <button id="allowed" aria-pressed="false">С доступом <span></span></button>
             </div>
           </div>
-          <div id="list"><p>Загружаем чаты…</p></div>
+          <div id="list" aria-label="Чаты Telegram"></div>
         </aside>
-        <article id="details" aria-label="Права чата"></article>
+        <section id="thread" aria-label="Переписка">
+          <div class="threadHead">
+            <button id="back" aria-label="К чатам" class="link">
+              <svg><use href="/icons.svg#arrow" /></svg>
+            </button>
+            <div id="peer" class="identity"></div>
+            <button
+              id="refreshThread"
+              class="link"
+              aria-label="Обновить сообщения"
+              title="Обновить сообщения"
+              hidden
+            >
+              <svg><use href="/icons.svg#refresh" /></svg>
+            </button>
+            <button id="rightsTab" class="link">Доступ ИИ</button>
+          </div>
+          <div id="messages" tabindex="0" aria-label="Последние сообщения"></div>
+          <div class="ownerOnly">
+            <svg><use href="/icons.svg#lock" /></svg
+            ><span>Эта лента видна только тебе. Доступ ИИ настраивается отдельно</span>
+          </div>
+        </section>
+        <section class="editor" aria-label="Доступ к чатам">
+          <div id="scroll">
+            <div class="sheet">
+              <button id="messagesTab" class="link">
+                <svg><use href="/icons.svg#arrow" /></svg>К переписке
+              </button>
+              <article id="details" aria-label="Права чата"></article>
+              <div id="webNotice" hidden>
+                <svg><use href="/icons.svg#info" /></svg>
+                <p>
+                  Telegram Web может отметить сообщения прочитанными. ИИ доступна только загруженная
+                  часть чата. Права действуют до перезапуска службы
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <footer>
+          <div class="actions">
+            <div id="security" title="ИИ не может отправлять, изменять или удалять сообщения">
+              <svg><use href="/icons.svg#shield" /></svg>Только чтение
+            </div>
+            <button
+              id="reset"
+              class="link"
+              hidden
+              aria-label="Отменить изменения"
+              title="Отменить изменения"
+            >
+              <svg><use href="/icons.svg#undo" /></svg>Отменить изменения
+            </button>
+            <button id="preview" disabled>
+              <svg><use href="/icons.svg#eye" /></svg>Что видит ИИ
+            </button>
+            <button id="save" class="blue" disabled>
+              <svg><use href="/icons.svg#check" /></svg><span>Сохранить</span>
+            </button>
+          </div>
+        </footer>
       </section>
-      <footer>
-        <span
-          ><svg><use href="/icons.svg#shield" /></svg>Только чтение. ИИ не может отправлять,
-          изменять или удалять сообщения</span
-        ><button id="reload">
-          <svg><use href="/icons.svg#refresh" /></svg>Обновить чаты
-        </button>
-      </footer>
     </main>
     <dialog id="modal" aria-labelledby="title">
       <div class="row">
@@ -182,6 +258,10 @@
         </button>
       </div>
       <p id="subtitle"></p>
+      <div id="viewModes" class="tabs" hidden>
+        <button id="existing" aria-pressed="true">Сейчас</button
+        ><button id="planned" aria-pressed="false">После сохранения</button>
+      </div>
       <div id="content"></div>
       <button id="confirm" class="blue" hidden>Подтвердить и сохранить</button>
     </dialog>

@@ -12,10 +12,10 @@ const token = (() => {
   }
 })()
 const permissions = {
-  history: ["История сообщений", "Читать переписку с самого начала, по 25 сообщений за запрос"],
+  history: ["История сообщений", "Читать переписку с самого начала, до 25 сообщений за раз"],
   search: ["Поиск по тексту", "Находить сообщения за всё время по словам и фразам"],
-  context: ["Контекст сообщения", "Читать выбранное сообщение и до 10 соседних с каждой стороны"],
-  updates: ["Новые сообщения", "Получать сообщения, появившиеся после выдачи этого права"],
+  context: ["Контекст сообщения", "Читать до 10 сообщений до и после выбранного"],
+  updates: ["Новые сообщения", "Получать сообщения с момента выдачи этого права"],
 }
 const kinds = { group: "Группа", user: "Личный чат", channel: "Канал" }
 let state,
@@ -38,32 +38,41 @@ function icon(id) {
   svg.append(use)
   return svg
 }
+let hideNotice
 function notify(text = "", error = false) {
+  clearTimeout(hideNotice)
+  if (text && !error) hideNotice = setTimeout(() => notify(), 3800)
   $("#notice").hidden = !text
   $("#notice").classList.toggle("error", error)
   $("#notice").textContent = text
 }
+const narrow = matchMedia("(max-width:740px)")
+function isChanged(key) {
+  return Object.keys(permissions).some(
+    (right) => Boolean(draft[key]?.includes(right)) !== Boolean(state.grants[key]?.includes(right)),
+  )
+}
 function dirtyCount() {
-  if (!state) return 0
-  return state.chats.filter((c) =>
-    Object.keys(permissions).some(
-      (p) => Boolean(draft[c.key]?.includes(p)) !== Boolean(state.grants[c.key]?.includes(p)),
-    ),
-  ).length
+  return state ? state.chats.filter((c) => isChanged(c.key)).length : 0
 }
 function updateActions() {
   const changes = dirtyCount()
   $("#save").disabled = busy || !changes
-  $("#save span").textContent = busy ? "Подожди…" : changes ? "Сохранить · " + changes : "Сохранить"
+  $("#reset").hidden = !changes
+  $("#reset").disabled = Boolean(busy)
+  $("#security").hidden = !!changes
+  $(".workspace").setAttribute("aria-busy", String(Boolean(busy)))
+  $("#save span").textContent =
+    busy === "save" ? "Сохраняем…" : changes ? "Сохранить · " + changes : "Сохранить"
   $("#preview").disabled = !state || busy
   $("#reload").disabled = busy
   $("#profiles").disabled = busy
   $("#add").disabled = busy
-  $(".workspace").inert = busy
+  $(".workspace").inert = Boolean(busy)
 }
 async function api(method, data = {}) {
   if (busy) return
-  busy = true
+  busy = method
   updateActions()
   notify()
   try {
@@ -84,14 +93,18 @@ async function api(method, data = {}) {
       throw Error("Не удалось выполнить запрос. Проверь подключение и повтори попытку")
     state = await response.json()
     draft = structuredClone(state.grants)
-    if (!state.chats.some((c) => c.key === selected)) selected = state.chats[0]?.key
+    matchSelection()
     $("#mode").textContent = state.demo ? "Демо-режим" : state.web ? "Telegram Web" : "Telegram API"
-    $("#webNotice").hidden = !state.web
+    $("#webNotice").hidden = !state.web || !state.chats.length
     render()
+    if (method === "view" && state.demo && selected) loadThread()
     if (method === "save")
       notify(state.demo ? "Права сохранены для демо-чатов" : "Права сохранены и уже действуют")
   } catch (e) {
-    if (!state) $("#list").replaceChildren()
+    if (!state) {
+      $("#list").replaceChildren(element("p", "empty", "Попробуй обновить чаты"))
+      $("#details").replaceChildren()
+    }
     notify(
       e instanceof TypeError ? "Панель недоступна. Проверь, запущена ли служба" : e.message,
       true,
@@ -101,55 +114,114 @@ async function api(method, data = {}) {
     updateActions()
   }
 }
-function identity(chat, target) {
-  const index = state.chats.indexOf(chat)
-  const letters = chat.title
-    .split(/\s+/)
-    .filter((w) => w.length > 1)
-    .slice(0, 2)
-    .map((w) => Array.from(w)[0])
-    .join("")
-    .toUpperCase()
+function identity(chat, target, large = false) {
+  const words = chat.title.trim().split(/\s+/)
+  const initials =
+    words
+      .filter((w) => w.length > 1)
+      .slice(0, 2)
+      .map((w) => Array.from(w)[0])
+      .join("")
+      .toUpperCase() ||
+    Array.from(chat.title)[0] ||
+    "#"
   const name = element("span", "name")
-  name.append(
-    element("strong", "", chat.title),
-    element("small", "", chat.missing ? "Недоступен" : kinds[chat.kind]),
+  const title = element("strong", "", chat.title)
+  title.dir = "auto"
+  title.title = chat.title
+  const saved = state.grants[chat.key]?.length
+  const kind = chat.missing
+    ? "Чат недоступен"
+    : state.web && chat.kind === "group"
+      ? "Чат"
+      : kinds[chat.kind]
+  const sub = element("small", "", kind)
+  if (large || isChanged(chat.key) || saved) {
+    const status = isChanged(chat.key) ? "Не сохранено" : saved ? "Доступ открыт" : "Доступ закрыт"
+    const statusClass = isChanged(chat.key) ? "changed" : saved ? "granted" : ""
+    sub.append(element("span", "sep", "·"), element("span", statusClass, status))
+  }
+  name.append(title, sub)
+  const avatar = element("span", "avatar c" + (state.chats.indexOf(chat) % 7), initials)
+  avatar.setAttribute("aria-hidden", "true")
+  target.append(avatar, name)
+  if (!large && chat.activity)
+    target.append(element("time", "last", formatTime(chat.activity, true)))
+}
+function matches(chat) {
+  const term = $("#filter").value.trim().toLowerCase().replaceAll("ё", "е")
+  return (
+    (!onlyAllowed || state.grants[chat.key]) &&
+    chat.title.toLowerCase().replaceAll("ё", "е").includes(term)
   )
-  target.append(element("span", "avatar c" + (index % 7), letters || "#"), name)
+}
+function sortedChats() {
+  if ($("#order").value === "recent") return state.chats
+  const collator = new Intl.Collator("ru", { numeric: true, sensitivity: "base" })
+  return [...state.chats].sort((a, b) => collator.compare(a.title, b.title))
+}
+$("#order").onchange = () => filterChats(onlyAllowed)
+function matchSelection() {
+  if (!state.chats.some((c) => c.key === selected && matches(c)))
+    selected = sortedChats().find(matches)?.key
+}
+function openChat(key) {
+  selected = key
+  $(".workspace").classList.add("detail")
+  $(".workspace").classList.remove("rights")
+  render()
+  $("#scroll").scrollTop = 0
+  loadThread()
+  if (narrow.matches) $("#back").focus({ preventScroll: true })
+  else $('.chat[aria-current="true"]')?.focus({ preventScroll: true })
+}
+function emptyState(title, action, handle) {
+  const root = element("div", "empty")
+  const b = element("button", "link", action)
+  b.onclick = handle
+  root.append(icon("bubble"), element("p", "", title), b)
+  return root
 }
 function list() {
   if (!state) return
   $("#all span").textContent = state.chats.length
-  $("#allowed span").textContent = Object.keys(draft).length
+  $("#allowed span").textContent = Object.keys(state.grants).length
   $("#all").setAttribute("aria-pressed", String(!onlyAllowed))
   $("#allowed").setAttribute("aria-pressed", String(onlyAllowed))
-  const filter = $("#filter").value.toLowerCase().trim()
   const target = $("#list")
   const scroll = target.scrollTop
   const fragment = document.createDocumentFragment()
-  for (const chat of state.chats) {
-    const rights = draft[chat.key] || []
-    if ((onlyAllowed && !rights.length) || !chat.title.toLowerCase().includes(filter)) continue
+  for (const chat of sortedChats()) {
+    if (!matches(chat)) continue
     const btn = element("button", "chat")
     btn.setAttribute("aria-current", String(selected === chat.key))
+    btn.setAttribute("aria-controls", "details")
+    btn.title = chat.title
     identity(chat, btn)
-    if (rights.length) {
-      const count = element("span", "count", rights.length + (state.web ? " из 3" : " из 4"))
-      count.prepend(element("i", "dot"))
-      btn.append(count)
-    } else {
-      btn.append(icon("lock"))
-    }
-    btn.onclick = () => {
-      selected = chat.key
-      $(".workspace").classList.add("detail")
-      render()
-      if (matchMedia("(max-width:760px)").matches) $("#back").focus()
-    }
+    const flag = element("span", "flag")
+    if (isChanged(chat.key)) flag.classList.add("pending")
+    else if (state.grants[chat.key]) {
+      flag.classList.add("enabled")
+      flag.append(icon("check"))
+    } else flag.append(icon("lock"))
+    btn.append(flag)
+    btn.onclick = () => openChat(chat.key)
     fragment.append(btn)
   }
-  if (!fragment.children.length)
-    fragment.append(element("p", "", filter ? "Чаты не найдены" : "Нет доступных чатов"))
+  if (!fragment.children.length) {
+    const search = $("#filter").value.trim()
+    if (search) fragment.append(emptyState("Чаты не найдены", "Сбросить поиск", clearFilter))
+    else if (onlyAllowed)
+      fragment.append(
+        emptyState("ИИ пока не видит ни одного чата", "Показать все чаты", () =>
+          filterChats(false),
+        ),
+      )
+    else
+      fragment.append(
+        emptyState("Не удалось найти диалоги", "Обновить чаты", () => $("#reload").click()),
+      )
+  }
   target.replaceChildren(fragment)
   target.scrollTop = scroll
 }
@@ -159,112 +231,133 @@ function changeRights(key, rights) {
   else delete draft[key]
   render()
 }
+const webDescriptions = {
+  history: "Читать сообщения, которые загрузил Telegram Web",
+  search: "Находить сообщения по словам и фразам",
+  context: "Читать сообщения до и после выбранного",
+}
+function option(chat, id, rights) {
+  const [name, desc] = permissions[id]
+  const label = element("label", "option " + id)
+  const glyph = element("span", "glyph")
+  const words = element("span", "words")
+  glyph.append(icon(id))
+  words.append(
+    element("b", "", name),
+    element("span", "explain", state.web ? webDescriptions[id] : desc),
+  )
+  const toggle = element("input", "switch")
+  toggle.type = "checkbox"
+  toggle.id = "right-" + id
+  toggle.setAttribute("role", "switch")
+  toggle.setAttribute("aria-label", name)
+  toggle.checked = rights.includes(id)
+  toggle.disabled = chat.missing
+  toggle.onchange = () => {
+    changeRights(chat.key, toggle.checked ? [...rights, id] : rights.filter((x) => x !== id))
+    $("#right-" + id).focus({ preventScroll: true })
+  }
+  label.append(glyph, words, toggle)
+  return label
+}
 function render() {
   list()
   updateActions()
   const panel = $("#details")
   panel.replaceChildren()
   const chat = state.chats.find((c) => c.key === selected)
+  syncThread(chat)
+  $("#webNotice").hidden = !state.web || !chat
   if (!chat) {
-    panel.append(element("p", "", "Нет чатов для настройки"))
+    $(".workspace").classList.remove("detail", "rights")
+    panel.append(element("p", "placeholder", "Выбери чат в списке, чтобы настроить доступ для ИИ"))
     return
   }
   const key = chat.key,
-    rights = draft[key] || []
-  const back = element("button", "", "Все чаты")
-  back.id = "back"
-  back.prepend(icon("arrow"))
-  back.onclick = () => $(".workspace").classList.remove("detail")
-  const top = element("div", "row")
-  const info = element("div", "identity")
-  identity(chat, info)
-  const clear = element("button", "link clear", "Отозвать всё")
-  clear.disabled = !rights.length
-  clear.onclick = () => changeRights(key, [])
-  top.append(info, clear)
-  const summary = element("div", "row summary")
-  summary.append(
-    element("h3", "", "Права доступа"),
-    element("span", "", rights.length + (state.web ? " из 3" : " из 4")),
-  )
-  panel.append(back, top, summary)
-  for (const [id, [name, desc]] of Object.entries(permissions)) {
-    if (state.web && id === "updates") continue
-    const webDescriptions = {
-      history: "Показать сообщения, загруженные в окне чата",
-      search: "Искать по тексту среди загруженных сообщений",
-      context: "Показать соседние сообщения в загруженной части чата",
-    }
-    const label = element("label", "option"),
-      glyph = element("span", "glyph"),
-      words = element("span")
-    glyph.append(icon(id))
-    words.append(
-      element("b", "", name),
-      element("span", "explain", state.web ? webDescriptions[id] : desc),
-    )
-    const toggle = element("input", "switch")
-    toggle.type = "checkbox"
-    toggle.id = "right-" + id
-    toggle.setAttribute("role", "switch")
-    toggle.setAttribute("aria-label", name)
-    toggle.checked = rights.includes(id)
-    toggle.disabled = chat.missing
-    toggle.onchange = () => {
-      const next = toggle.checked ? [...rights, id] : rights.filter((x) => x !== id)
-      changeRights(key, next)
-      $("#right-" + id).focus({ preventScroll: true })
-    }
-    label.append(glyph, words, toggle)
-    panel.append(label)
+    rights = draft[key] || [],
+    saved = state.grants[key] || []
+  const card = element("div", "permissions")
+  const heading = element("div", "row summary")
+  heading.append(element("h2", "", "Доступ для ИИ"))
+  if (rights.length) {
+    const clear = element("button", "link clear", "Отключить всё")
+    clear.onclick = () => changeRights(key, [])
+    heading.append(clear)
   }
-  const tip = element(
-    "div",
-    "tip",
-    chat.missing
-      ? "Чат больше недоступен. Можно отозвать все права"
-      : rights.some((r) => r !== "updates")
-        ? "Если нужна только новая переписка, оставь включённым одно право «Новые сообщения»"
-        : rights.length
-          ? "История до сохранения этого права останется закрытой"
-          : "ИИ не увидит этот чат. Включи нужные права и сохрани изменения",
+  const info = element("div", "permissionsStatus")
+  info.append(
+    element(
+      "span",
+      isChanged(key) ? "changed" : saved.length ? "granted" : "",
+      isChanged(key) ? "Изменения не сохранены" : saved.length ? "Доступ открыт" : "Доступ закрыт",
+    ),
   )
-  if (state.web && rights.length)
-    tip.textContent =
-      "Telegram Web может отметить сообщения прочитанными. Медиафайлы не передаются модели"
-  tip.prepend(icon("lock"))
-  panel.append(tip)
-  const saved = state.grants[key] || []
-  if (!state.demo && (saved.includes("history") || saved.includes("updates"))) {
+  const caption = element("p", "settingsName", chat.title)
+  card.append(heading, caption, info)
+  for (const id of Object.keys(permissions)) {
+    if (state.web && id === "updates") continue
+    card.append(option(chat, id, rights))
+  }
+  panel.append(card)
+  if (chat.missing)
+    panel.append(element("p", "advice", "Чат недоступен. Можно отключить все права"))
+  else if (!state.web)
+    panel.append(
+      element(
+        "p",
+        "advice",
+        !rights.length
+          ? "Включи нужные права и сохрани изменения"
+          : rights.some((r) => r !== "updates")
+            ? "Чтобы скрыть прошлую переписку, оставь только «Новые сообщения»"
+            : "ИИ сможет читать только сообщения, которые появятся после сохранения",
+      ),
+    )
+  if (!state.demo && (saved.includes("history") || saved.includes("updates")) && !dirtyCount()) {
     const sample = element("button", "sample", "Проверить чтение")
+    sample.prepend(icon("eye"))
     sample.onclick = () => showSample(key, saved.includes("history") ? "history" : "updates")
-    sample.disabled = Boolean(dirtyCount())
     panel.append(sample)
   }
 }
-function preview(confirming = false) {
-  $("#title").textContent = confirming ? "Подтверди доступ" : "Что видит ИИ"
+function preview(confirming = false, planned = Boolean(dirtyCount())) {
+  $("#title").textContent = confirming ? "Подтвердить доступ" : "Что видит ИИ"
+  $("#viewModes").hidden = confirming || !dirtyCount()
+  $("#planned").setAttribute("aria-pressed", String(planned))
+  $("#existing").setAttribute("aria-pressed", String(!planned))
   $("#subtitle").textContent = confirming
-    ? "Тексты попадут в контекст модели. Подтверди, что у тебя есть необходимые разрешения и согласия участников этих чатов"
-    : dirtyCount()
-      ? "Так будет выглядеть доступ после сохранения изменений"
-      : "Доступ к чатам выбранного аккаунта"
+    ? "Сообщения попадут в контекст модели. Подтверди, что участники этих чатов согласны на обработку"
+    : planned
+      ? "Доступ после сохранения изменений"
+      : "Действующие права в этом аккаунте"
   if (confirming && state.web)
     $("#subtitle").textContent += ". Telegram Web может отметить сообщения прочитанными"
   const content = $("#content")
   content.replaceChildren()
+  const grants = planned ? draft : state.grants
   for (const chat of state.chats) {
-    if (!draft[chat.key]) continue
+    if (confirming ? !isChanged(chat.key) : !grants[chat.key]) continue
     const entry = element("div")
     entry.append(
       element("strong", "", chat.title),
-      element("p", "", draft[chat.key].map((p) => permissions[p][0]).join(" · ")),
+      element(
+        "p",
+        "",
+        grants[chat.key]?.map((p) => permissions[p][0]).join(" · ") || "Доступ будет закрыт",
+      ),
     )
     content.append(entry)
   }
   if (!content.children.length) content.append(element("p", "", "Все чаты закрыты"))
   $("#confirm").hidden = !confirming
-  $("#modal").showModal()
+  if (!$("#modal").open) $("#modal").showModal()
+}
+$("#existing").onclick = () => preview(false, false)
+$("#planned").onclick = () => preview(false, true)
+$("#reset").onclick = () => {
+  draft = structuredClone(state.grants)
+  notify()
+  render()
 }
 $("#preview").onclick = () => preview()
 $("#close").onclick = () => $("#modal").close()
@@ -279,15 +372,91 @@ $("#save").onclick = () => {
   if (!state.demo && expanded) preview(true)
   else api("save", { revision: state.revision, grants: draft })
 }
-$("#filter").oninput = list
-$("#all").onclick = () => {
-  onlyAllowed = false
-  list()
+function filterChats(allowed) {
+  if (!state || busy) return
+  onlyAllowed = allowed
+  matchSelection()
+  render()
+  $("#scroll").scrollTop = $("#list").scrollTop = 0
+  if (!narrow.matches) $('.chat[aria-current="true"]')?.scrollIntoView({ block: "nearest" })
 }
-$("#allowed").onclick = () => {
-  onlyAllowed = true
-  list()
+function clearFilter() {
+  $("#filter").value = ""
+  filterChats(onlyAllowed)
+  $("#filter").focus()
 }
+$("#filter").oninput = () => filterChats(onlyAllowed)
+$("#filter").onkeydown = (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault()
+    clearFilter()
+  }
+  if (e.key === "Enter" || e.key === "ArrowDown") {
+    e.preventDefault()
+    if (e.key === "Enter") $("#list .chat")?.click()
+    else $("#list .chat")?.focus()
+  }
+}
+$("#all").onclick = () => filterChats(false)
+$("#allowed").onclick = () => filterChats(true)
+$("#list").onkeydown = (e) => {
+  if (!e.target.matches(".chat")) return
+  const next =
+    e.key === "ArrowDown"
+      ? e.target.nextElementSibling
+      : e.key === "ArrowUp"
+        ? e.target.previousElementSibling
+        : null
+  if (next) {
+    e.preventDefault()
+    next.focus()
+    next.scrollIntoView({ block: "nearest" })
+  }
+}
+function setScale(size) {
+  for (const btn of document.querySelectorAll("[data-scale]"))
+    btn.setAttribute("aria-pressed", String(btn.dataset.scale === size))
+  document.documentElement.dataset.textSize = size
+  try {
+    localStorage.setItem("tg-scope-text-size", size)
+  } catch {}
+}
+try {
+  setScale(localStorage.getItem("tg-scope-text-size") || "default")
+} catch {}
+function sizes(open) {
+  $("#sizes").hidden = !open
+  $("#scale").setAttribute("aria-expanded", String(open))
+}
+$("#scale").onclick = () => sizes($("#sizes").hidden)
+for (const btn of document.querySelectorAll("[data-scale]"))
+  btn.onclick = () => {
+    setScale(btn.dataset.scale)
+    sizes(false)
+    $("#scale").focus()
+  }
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".sizing")) sizes(false)
+})
+document.addEventListener("keydown", (e) => {
+  if ($("#modal").open) return
+  if (e.key === "Escape" && !$("#sizes").hidden) {
+    sizes(false)
+    $("#scale").focus()
+    return
+  }
+  if ($("main").hidden || busy) return
+  if ((e.metaKey || e.ctrlKey) && e.code === "KeyK") {
+    e.preventDefault()
+    $(".workspace").classList.remove("detail", "rights")
+    $("#filter").focus()
+    $("#filter").select()
+  }
+  if ((e.metaKey || e.ctrlKey) && e.code === "KeyS") {
+    e.preventDefault()
+    $("#save").click()
+  }
+})
 $("#reload").onclick = () => {
   if (!dirtyCount() || confirm("Отменить несохранённые изменения?")) api("view")
 }
@@ -297,3 +466,105 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = true
   }
 })
+
+let threadKey,
+  threadGeneration = 0
+function resetThread() {
+  threadKey = undefined
+  threadGeneration++
+  $("#peer").replaceChildren()
+  $("#messages").replaceChildren()
+  $("#refreshThread").hidden = true
+  $("#refreshThread").disabled = false
+}
+function syncThread(chat) {
+  if (!chat) {
+    resetThread()
+    return
+  }
+  if (threadKey !== chat.key) {
+    resetThread()
+    threadKey = chat.key
+    const text = state.web
+      ? "При открытии Telegram Web может отметить сообщения прочитанными"
+      : "Здесь появятся последние сообщения из чата"
+    if (chat.missing) $("#messages").append(element("p", "empty", "Чат недоступен"))
+    else $("#messages").append(emptyState(text, "Показать переписку", loadThread))
+  }
+  $("#peer").replaceChildren()
+  identity(chat, $("#peer"), true)
+}
+function formatTime(value, compact = false) {
+  if (!value || !/^\d{4}-\d\d-\d\dT/.test(value)) return value || ""
+  const date = new Date(value)
+  if (isNaN(date)) return ""
+  const today = date.toDateString() === new Date().toDateString()
+  const time = date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+  if (today) return time
+  const day = date.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })
+  return compact ? day : day + " · " + time
+}
+async function loadThread() {
+  const key = selected,
+    profile = activeProfile,
+    ticket = ++threadGeneration
+  if (!state || !key || key !== threadKey || state.chats.find((c) => c.key === key)?.missing) return
+  const valid = () =>
+    threadGeneration === ticket &&
+    profile === activeProfile &&
+    selected === key &&
+    !$("main").hidden
+  const feed = $("#messages")
+  $("#refreshThread").hidden = false
+  $("#refreshThread").disabled = true
+  feed.replaceChildren(element("p", "loading", "Загружаем сообщения…"))
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    if (!valid()) return
+    const result = await local("conversation", { chat: key })
+    if (!valid()) return
+    if (result.chat !== key) throw Error("Не удалось проверить чат")
+    const rows = document.createDocumentFragment()
+    for (const m of result.messages) {
+      const bubble = element("div", "bubble" + (m.mine ? " own" : ""))
+      const author = m.mine ? "Вы" : m.sender
+      if (author && author !== "Без имени") bubble.append(element("b", "author", author))
+      const body = element(
+        "p",
+        "",
+        m.text ||
+          (m.attachment ? "Вложение" : m.truncated ? "Содержимое недоступно" : "Без текста"),
+      )
+      body.dir = "auto"
+      bubble.append(body)
+      if (m.text && m.truncated) bubble.append(element("small", "", "Сообщение сокращено"))
+      bubble.append(element("time", "", formatTime(m.date)))
+      rows.append(bubble)
+    }
+    if (!rows.children.length)
+      rows.append(emptyState("Нет доступных сообщений", "Обновить", loadThread))
+    feed.replaceChildren(rows)
+    feed.scrollTop = feed.scrollHeight
+  } catch (e) {
+    if (!valid()) return
+    if (!$("#refreshPanel").hidden) notify(e.message, true)
+    feed.replaceChildren(
+      emptyState("Не удалось загрузить переписку", "Попробовать снова", loadThread),
+    )
+  } finally {
+    if (valid()) $("#refreshThread").disabled = false
+  }
+}
+$("#refreshThread").onclick = loadThread
+$("#back").onclick = () => {
+  $(".workspace").classList.remove("detail", "rights")
+  $('.chat[aria-current="true"]')?.focus()
+}
+$("#rightsTab").onclick = () => {
+  $(".workspace").classList.add("rights")
+  $("#messagesTab").focus()
+}
+$("#messagesTab").onclick = () => {
+  $(".workspace").classList.remove("rights")
+  $("#rightsTab").focus()
+}

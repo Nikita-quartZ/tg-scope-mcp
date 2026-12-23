@@ -85,6 +85,7 @@ function fields(show, id) {
   for (const input of group.querySelectorAll("input")) input.disabled = !show
 }
 function setup(useWeb = true) {
+  resetThread()
   generation++
   clearTimeout(timer)
   errorText()
@@ -160,9 +161,14 @@ async function choose(key) {
   $("#filter").value = ""
   onlyAllowed = false
   state = draft = selected = undefined
-  $("#list").replaceChildren(element("p", "", "Загружаем чаты…"))
-  $("#details").replaceChildren()
-  $(".workspace").classList.remove("detail")
+  resetThread()
+  $("#webNotice").hidden = true
+  $("#all span").textContent = $("#allowed span").textContent = ""
+  $("#all").setAttribute("aria-pressed", "true")
+  $("#allowed").setAttribute("aria-pressed", "false")
+  $("#list").replaceChildren(element("p", "loading", "Загружаем чаты…"))
+  $("#details").replaceChildren(element("p", "loading", "Получаем список диалогов из Telegram…"))
+  $(".workspace").classList.remove("detail", "rights")
   await api("view")
   if (accountState.failed?.length)
     notify(
@@ -190,7 +196,10 @@ async function showAccounts(data) {
   $("main").hidden = false
   $("#profiles").hidden = $("#add").hidden = Boolean(data.demo)
   $("#profiles").replaceChildren(
-    ...(data.profiles || []).map((p) => new Option(p.label + " · " + p.identity, p.key)),
+    ...(data.profiles || []).map(
+      (p) =>
+        new Option(p.identity === "Telegram Web" ? p.label : p.label + " · " + p.identity, p.key),
+    ),
   )
   await choose(data.active || activeProfile || data.profiles?.[0]?.key || "")
 }
@@ -291,9 +300,21 @@ $("#add").onclick = () => {
   if (!dirtyCount() || confirm("Отменить несохранённые изменения?")) setup()
 }
 async function showSample(key, right) {
+  const profile = activeProfile
+  const btn = $(".sample")
+  btn.disabled = true
+  btn.textContent = "Загружаем сообщения…"
   try {
     const data = await local("sample", { chat: key, right })
-    if (selected !== key) return
+    if (
+      selected !== key ||
+      activeProfile !== profile ||
+      dirtyCount() ||
+      $("main").hidden ||
+      $("#modal").open
+    )
+      return
+    $("#viewModes").hidden = true
     $("#title").textContent = "Проверка чтения"
     $("#subtitle").textContent =
       "До пяти сообщений через сохранённые права. Они показаны только в этой панели"
@@ -312,7 +333,10 @@ async function showSample(key, right) {
     $("#confirm").hidden = true
     $("#modal").showModal()
   } catch (e) {
-    notify(e.message, true)
+    if (selected === key && profile === activeProfile) notify(e.message, true)
+  } finally {
+    btn.disabled = false
+    btn.textContent = "Проверить чтение"
   }
 }
 local("status")

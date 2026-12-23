@@ -5,7 +5,11 @@ from pydantic import Field
 
 from tg_scope.application.ports import Catalogue, Policies
 from tg_scope.application.reading import clean
-from tg_scope.domain.models import Chat, Conflict, Denied, Grant, Key, Model, Policy, Right
+from tg_scope.domain.models import Chat, Conflict, Denied, Grant, History, Key, Model, Policy, Right
+
+
+class Conversation(Model):
+    chat: Key
 
 
 class Change(Model):
@@ -31,6 +35,31 @@ class Owner:
             self.chats = {c.key: c for c in chats if c.peer_id != 777000}
             return self.snapshot()
 
+    async def conversation(self, request: Conversation) -> dict[str, Any]:
+        """Лента в панели владельца. Не предоставляет прав через MCP"""
+        chat = self.chats.get(request.chat)
+        if chat is None or chat.peer_id == 777000:
+            raise Denied
+        query = History(chat=chat.key, limit=25)
+        messages = await self.catalogue.fetch(chat, query)
+        if self.chats.get(request.chat) != chat or any(m.peer_id != chat.peer_id for m in messages):
+            raise Denied
+        rows = sorted({m.id: m for m in messages}.values(), key=lambda m: m.id)[-query.limit :]
+        return {
+            "chat": chat.key,
+            "messages": [
+                {
+                    "sender": clean(m.sender, 96),
+                    "mine": m.mine,
+                    "date": clean(m.date, 64),
+                    "text": clean(m.text, 4096),
+                    "attachment": m.attachment,
+                    "truncated": m.truncated or len(m.text) > 4096,
+                }
+                for m in rows
+            ],
+        }
+
     def snapshot(self) -> dict[str, Any]:
         policy = self.policies.load()
         # Недоступные диалоги тоже можно отозвать
@@ -46,6 +75,7 @@ class Owner:
                     "key": k,
                     "title": clean(c.title, 100),
                     "kind": c.kind,
+                    "activity": clean(c.activity, 48),
                     "missing": k not in self.chats,
                 }
                 for k, c in all_chats.items()

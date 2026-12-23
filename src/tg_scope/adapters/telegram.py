@@ -126,6 +126,7 @@ class Telegram:
                 Chat(
                     key=uuid5(NAMESPACE_OID, f"{self.account.namespace}_{dialog.id}").hex,
                     title=dialog.name or "Без названия",
+                    activity=dialog.date.isoformat() if getattr(dialog, "date", None) else "",
                     peer_id=dialog.id,
                     kind="user" if dialog.is_user else "group" if dialog.is_group else "channel",
                     access_hash=getattr(dialog.entity, "access_hash", 0) or 0,

@@ -54,6 +54,8 @@ async def test_browser(tmp_path):
         await empty.goto(page.url)
         await expect(empty.locator("#authError")).to_contain_text("не авторизована")
         await empty.close()
+        await expect(page.locator("#messages .bubble")).to_have_count(25)
+        await expect(page.locator("#messages")).to_contain_text("DEMO-42")
         if os.getenv("PANEL_SCREENSHOT"):
             await page.screenshot(path=os.environ["PANEL_SCREENSHOT"], full_page=True)
         await page.locator("#allowed").click()
@@ -65,6 +67,10 @@ async def test_browser(tmp_path):
         await page.locator("#right-updates").click()
         await page.locator("#preview").click()
         await expect(page.locator("#content")).to_contain_text("Анна Волкова")
+        await page.locator("#existing").click()
+        await expect(page.locator("#content")).not_to_contain_text("Анна Волкова")
+        await page.locator("#planned").click()
+        await expect(page.locator("#content")).to_contain_text("Анна Волкова")
         await page.locator("#close").click()
         await page.locator("#save").click()
         await expect(page.locator("#notice")).to_contain_text("сохранены")
@@ -73,10 +79,12 @@ async def test_browser(tmp_path):
         if os.getenv("MOBILE_SCREENSHOT"):
             await page.screenshot(path=os.environ["MOBILE_SCREENSHOT"], full_page=True)
         assert await page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        await page.locator("#rightsTab").click()
         await page.locator(".clear").click()
         await page.locator("#save").click()
         await expect(page.locator("#notice")).to_contain_text("сохранены")
         assert "anna" not in policies.load().grants
+        await page.locator("#messagesTab").click()
         await page.locator("#back").click()
         await expect(page.locator("#list")).to_be_visible()
         await browser.close()
@@ -232,6 +240,14 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
         assert not accounts.web.ready.exists()
         assert "Превью" not in await page.locator("#list").inner_text()
         await expect(page.locator("#webNotice")).to_be_visible()
+        await expect(page.locator("#messages .bubble")).to_have_count(0)
+        await page.locator("#list .chat").first.click()
+        await expect(page.locator("#messages .bubble")).to_have_count(2)
+        await expect(page.locator("#messages .own")).to_contain_text("Ответ")
+        assert not (await accounts.profiles.run(ListChats()))["chats"]
+        assert not await page.locator("#right-history").is_checked()
+        if os.getenv("WEB_UI_SHOT"):
+            await page.screenshot(path=os.environ["WEB_UI_SHOT"])
         await expect(page.locator("#right-updates")).to_have_count(0)
         assert not (await accounts.profiles.run(ListChats()))["chats"]
         for right in ["history", "search", "context"]:
@@ -302,4 +318,111 @@ async def test_web_rejects_ambiguous_chats_and_auth_forms():
         with pytest.raises(Denied):
             await src.ensure()
         assert not rights.enabled
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_three_panes_sorting_filtering_and_scale(tmp_path):
+    policies = FilePolicies(tmp_path, 0)
+    policies.save(example())
+    async with website(policies) as url, async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page(viewport={"width": 1512, "height": 780})
+        page.set_default_timeout(4500)
+        await page.goto(url)
+        await expect(page.locator(".bubble")).to_have_count(25)
+        await expect(page.locator("#order")).to_have_value("recent")
+        await expect(page.locator(".chat strong").first).to_have_text("Продукт и дизайн")
+        await page.locator("#order").select_option("name")
+        await expect(page.locator(".chat strong").first).to_have_text("Алексей Миронов")
+        await page.locator("#order").select_option("recent")
+        await expect(page.locator(".chat strong").first).to_have_text("Продукт и дизайн")
+        await page.keyboard.press("Control+k")
+        await expect(page.locator("#filter")).to_be_focused()
+        await page.keyboard.type("zzzzzz")
+        await expect(page.locator("#messages")).to_be_empty()
+        await page.locator("#list button").click()
+        await page.locator(".chat").nth(2).click()
+        await page.locator("#right-history").click()
+        await page.locator("#reset").click()
+        await expect(page.locator("#right-history")).not_to_be_checked()
+        await expect(page.locator("#save")).to_be_disabled()
+        for mode in ["default", "large", "xl"]:
+            await page.locator("#scale").click()
+            await page.locator('[data-scale="' + mode + '"]').click()
+            for width, height in [(1512, 765), (2048, 750), (1100, 720), (900, 675), (390, 740)]:
+                await page.set_viewport_size({"width": width, "height": height})
+                assert await page.evaluate(
+                    "document.documentElement.scrollWidth<=innerWidth && document.documentElement.scrollHeight<=innerHeight"
+                ), (mode, width)
+                if width > 1060:
+                    assert await page.evaluate("""()=>{
+                      const [left,middle,right]=['aside','#thread','.editor'].map(s=>document.querySelector(s).getBoundingClientRect())
+                      return left.right<=middle.left+1 && middle.right<=right.left+1 && right.right<=innerWidth+1 && middle.width>340
+                    }""")
+        await page.reload()
+        await expect(page.locator("html")).to_have_attribute("data-text-size", "xl")
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_web_recency_matches_visual_order():
+    from tg_scope.adapters.web import URL, LiveRights, WebLink, WebSource
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page()
+        fixture = WEB_PAGE.replace(
+            'class="chat-list"', 'class="chat-list" style="display:flex; flex-direction:column"'
+        ).replace(
+            '<div class="Chat"><a',
+            '<div class="Chat" style="order:-1"><div class="LastMessageMeta"><span class="time">14:36</span></div><a',
+        )
+        await page.route(
+            "**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=fixture)
+        )
+        await page.goto(URL)
+        link = WebLink(key="a" * 24, label="Рабочий")
+        src = WebSource(page, link, LiveRights(link))
+        chats = await src.dialogs()
+        assert [c.title for c in chats] == ["Личный", "Проект"]
+        assert chats[0].activity == "14:36"
+        assert "activity" not in chats[0].model_dump()
+        await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_slow_thread_cannot_replace_another_chat(tmp_path):
+    policies = FilePolicies(tmp_path, 0)
+    policies.save(example())
+    first_sent = asyncio.Event()
+    allow_slow = asyncio.Event()
+    slow_done = asyncio.Event()
+
+    async def respond(route):
+        key = route.request.post_data_json["chat"]
+        if key == "product":
+            first_sent.set()
+            await allow_slow.wait()
+        await route.fulfill(
+            json={
+                "chat": key,
+                "messages": [{"sender": "Тест", "mine": False, "text": key, "date": ""}],
+            }
+        )
+        if key == "product":
+            slow_done.set()
+
+    async with website(policies) as url, async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page()
+        await page.route("**/api/conversation", respond)
+        await page.goto(url)
+        await asyncio.wait_for(first_sent.wait(), 5)
+        await page.locator(".chat").nth(1).click()
+        await expect(page.locator(".bubble p")).to_have_text("engineering")
+        allow_slow.set()
+        await asyncio.wait_for(slow_done.wait(), 5)
+        await page.wait_for_load_state("networkidle")
+        await expect(page.locator(".bubble p")).to_have_text("engineering")
         await browser.close()

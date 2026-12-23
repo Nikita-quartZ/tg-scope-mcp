@@ -123,6 +123,7 @@ class WebSource:
             listing = self.page.locator(DIALOGS).first
             await listing.wait_for(state="visible", timeout=15000)
             found: dict[int, Chat] = {}
+            positions: dict[int, float] = {}
             # Telegram использует виртуальный список. Читаем только подписи, не превью
             await listing.evaluate("(n)=>n.scrollTop=0")
             stable = 0
@@ -138,7 +139,9 @@ class WebSource:
                         const id=marker?.[1]||route?.[1];
                         if (!id || (route && route[1]!==id) || node.classList.contains('community')) continue;
                         const title=node.querySelector('.info-row .fullName')?.innerText;
-                        if(title) results.push({id,title});
+                        const time=node.querySelector('.LastMessageMeta .time')?.innerText||'';
+                        const top=node.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop;
+                        if(title && node.getClientRects().length) results.push({id,title,time,top});
                       }
                       const end=list.scrollTop+list.clientHeight>=list.scrollHeight-3;
                       if (!end) list.scrollTop+=Math.max(1,Math.floor(list.clientHeight*0.8));
@@ -149,7 +152,9 @@ class WebSource:
                         ident = int(item["id"])
                         if ident in (0, 777000) or abs(ident) > 2**53 - 1:
                             continue
+                        positions[ident] = item["top"]
                         found[ident] = Chat(
+                            activity=clean(item["time"], 48),
                             key=self.key(ident),
                             peer_id=ident,
                             title=clean(item["title"], 100),
@@ -161,7 +166,8 @@ class WebSource:
             finally:
                 await listing.evaluate("(n)=>n.scrollTop=0")
             await self.ensure()
-            return list(found.values())
+            # Для виртуального списка порядок элементов DOM не совпадает с визуальным
+            return [found[key] for key in sorted(found, key=lambda k: positions[k])]
 
     async def latest(self, chat: Chat) -> int:
         # Позицию последнего сообщения нельзя гарантировать по окну браузера

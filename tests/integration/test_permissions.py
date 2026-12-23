@@ -105,3 +105,57 @@ async def test_browser_launch_failure(policies, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
         response = await client.post("/api/refresh", headers={"origin": origin}, json={})
         assert response.status_code == 503 and not response.content
+
+
+async def test_owner_conversation_never_creates_a_grant(policies):
+    from tg_scope.application.reading import Reading
+    from tg_scope.domain.models import History, ListChats
+
+    owner = Owner(Demo(), policies, False)
+    reader = Reading(owner.catalogue, policies)
+    origin = "http://127.0.0.1:9001"
+    app = application(owner, "127.0.0.1:9001", "local")
+    before = await reader.run(ListChats())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+        h = {"origin": origin, "authorization": "Bearer local"}
+        path = "/api/conversation"
+        req = {"chat": "anna"}
+        assert (await client.post(path, headers=h, json=req)).status_code == 400
+        await client.post("/api/view", headers=h, json={})
+        for auth in [
+            {},
+            h | {"origin": "https://untrusted.example"},
+            h | {"authorization": "Bearer bad"},
+        ]:
+            assert (await client.post(path, headers=auth, json=req)).status_code == 403
+        for invalid in [
+            {"chat": "777000"},
+            {"chat": "unknown"},
+            req | {"peer_id": 13},
+            req | {"limit": 999},
+        ]:
+            assert (await client.post(path, headers=h, json=invalid)).status_code == 400
+        response = await client.post(path, headers=h, json=req)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert len(response.json()["messages"]) == 25
+        assert "DEMO-42" in response.text and "peer_id" not in response.text
+    with pytest.raises(Denied):
+        await reader.run(History(chat="anna"))
+    assert await reader.run(ListChats()) == before
+
+
+async def test_owner_discards_messages_from_other_chat(policies):
+    from unittest.mock import AsyncMock
+
+    from tg_scope.application.owner import Conversation
+    from tg_scope.domain.models import Message
+
+    source = Demo()
+    owner = Owner(source, policies, False)
+    await owner.view()
+    source.fetch = AsyncMock(
+        return_value=[Message(peer_id=999, id=1, date="", sender="", mine=False, text="Чужой чат")]
+    )
+    with pytest.raises(Denied):
+        await owner.conversation(Conversation(chat="anna"))

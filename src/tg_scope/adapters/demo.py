@@ -35,7 +35,8 @@ def example() -> Policy:
 
 class Demo:
     async def dialogs(self) -> list[Chat]:
-        return CHATS
+        times = ["14:28", "14:19", "13:51", "12:02", "10:45", "09:12", "Вчера", "Вт", "Пн"]
+        return [c.model_copy(update={"activity": t}) for c, t in zip(CHATS, times, strict=True)]
 
     async def latest(self, chat: Chat) -> int:
         return 40

@@ -64,6 +64,7 @@ class Chat(Model):
     kind: Literal["user", "group", "channel"]
     peer_id: int
     access_hash: int = 0
+    activity: str = Field(default="", exclude=True)
 
 
 class Grant(Model):
