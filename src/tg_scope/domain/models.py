@@ -69,14 +69,24 @@ class Chat(Model):
 
 class Grant(Model):
     chat: Chat
-    rights: list[Right] = Field(min_length=1, max_length=4)
+    # Списки встречаются только в старых хранилищах. Автоматически не расширяем их
+    rights: Literal["read"] | Annotated[list[Right], Field(min_length=1, max_length=4)]
     start_after: Position | None = None
+
+    @property
+    def operations(self) -> list[Right]:
+        if self.rights != "read":
+            return self.rights
+        ops: list[Right] = ["history", "search", "context"]
+        if self.start_after is not None:
+            ops.append("updates")
+        return ops
 
     @model_validator(mode="after")
     def validate_grant(self) -> "Grant":
-        if (self.start_after is not None) != ("updates" in self.rights):
+        if (self.start_after is not None) != ("updates" in self.operations):
             raise ValueError("Нужна граница новых сообщений")
-        if len(set(self.rights)) != len(self.rights) or self.chat.peer_id == 777000:
+        if len(set(self.operations)) != len(self.operations) or self.chat.peer_id == 777000:
             raise ValueError("Некорректные права")
         return self
 

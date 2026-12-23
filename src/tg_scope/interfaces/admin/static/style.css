@@ -450,8 +450,7 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
   color: #2347bb;
 }
 .avatar,
-.flag,
-.glyph {
+.flag {
   display: grid;
   place-items: center;
   flex: none;
@@ -756,26 +755,53 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
 .summary h2 {
   font-size: 1.26rem;
 }
-.permissionsStatus {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  color: var(--muted);
-  font-size: 0.92rem;
-  margin: 0.26rem 0 0.9rem;
-}
 .settingsName {
   display: none;
 }
-.clear {
-  font-size: 0.85rem;
-  font-weight: 530;
-  color: #b13d50;
-  margin-right: -0.45rem;
-  min-height: 2.55rem;
+.permissions .summary {
+  margin-bottom: 0.65rem;
 }
-.clear:hover:enabled {
-  background: #fff2f4;
+.read.option {
+  gap: 0.85rem;
+  padding: 1.15rem 0;
+  margin: 0;
+  align-items: flex-start;
+}
+.read .words {
+  flex: 1;
+}
+.read .words b {
+  font-size: 1rem;
+}
+.read .switch {
+  margin-top: 0.05rem;
+}
+.read .explain {
+  margin-top: 0.48rem;
+  font-size: 0.9rem;
+}
+.changeNote {
+  font-size: 0.87rem;
+  margin-bottom: 0.85rem;
+}
+.protection {
+  border-top: 1px solid var(--line);
+  padding-top: 1.25rem;
+  margin-bottom: 1.1rem;
+}
+.protection b {
+  display: flex;
+  align-items: center;
+  font-weight: 590;
+  gap: 0.5rem;
+  font-size: 0.96rem;
+}
+.protection svg {
+  color: #138264;
+}
+.protection p {
+  margin-top: 0.6rem;
+  font-size: 0.89rem;
 }
 .option {
   gap: 0.72rem;
@@ -787,29 +813,6 @@ label.search:not(.option):has(input:not(:placeholder-shown)) kbd {
 }
 .option:hover {
   background: #f8faff;
-}
-.glyph {
-  height: 2rem;
-  width: 2rem;
-  border-radius: 0.58rem;
-  background: #eaf0ff;
-  color: #3761e4;
-}
-.glyph svg {
-  width: 1.17rem;
-  height: 1.17rem;
-}
-.option.search .glyph {
-  background: #e1f7f1;
-  color: #098771;
-}
-.option.context .glyph {
-  background: #f1ebff;
-  color: #8355d6;
-}
-.option.updates .glyph {
-  background: #fff1dc;
-  color: #c9740c;
 }
 .option b {
   font-size: 0.99rem;
@@ -1039,9 +1042,6 @@ dialog h2 {
   }
   .option {
     gap: 0.55rem;
-  }
-  :root:not([data-text-size="default"]) .glyph {
-    display: none;
   }
   :root[data-text-size="xl"] .actions button svg {
     display: none;

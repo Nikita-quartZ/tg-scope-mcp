@@ -1,11 +1,11 @@
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
 from tg_scope.application.ports import Catalogue, Policies
 from tg_scope.application.reading import clean
-from tg_scope.domain.models import Chat, Conflict, Denied, Grant, History, Key, Model, Policy, Right
+from tg_scope.domain.models import Chat, Conflict, Denied, Grant, History, Key, Model, Policy
 
 
 class Conversation(Model):
@@ -14,7 +14,7 @@ class Conversation(Model):
 
 class Change(Model):
     revision: int
-    grants: dict[Key, list[Right]] = Field(max_length=500)
+    grants: dict[Key, Literal["read", "legacy"]] = Field(max_length=500)
     confirmed: bool = False
 
 
@@ -80,7 +80,10 @@ class Owner:
                 }
                 for k, c in all_chats.items()
             ],
-            "grants": {k: g.rights for k, g in policy.grants.items()},
+            "grants": {
+                k: "read" if g.rights == "read" else "legacy" for k, g in policy.grants.items()
+            },
+            "legacy": {k: g.operations for k, g in policy.grants.items() if g.rights != "read"},
         }
 
     async def change(self, change: Change) -> dict[str, Any]:
@@ -89,32 +92,23 @@ class Owner:
             if current.revision != change.revision:
                 raise Conflict
             allowed: dict[str, Grant] = {}
-            for key, rights in change.grants.items():
+            for key, access in change.grants.items():
                 old = current.grants.get(key)
-                if self.web and "updates" in rights:
-                    raise Denied
-                if not rights or len(set(rights)) != len(rights):
-                    raise Denied
-                if (
-                    not self.demo
-                    and not change.confirmed
-                    and (not old or set(rights) - set(old.rights))
-                ):
-                    raise Denied
                 chat = self.chats.get(key)
-                if chat is None:
-                    if old and rights == old.rights:
-                        allowed[key] = old
-                        continue
+                if old and chat and old.chat.peer_id != chat.peer_id:
                     raise Denied
-                if old and old.chat.peer_id != chat.peer_id:
+                if access == "legacy":
+                    if not old or old.rights == "read":
+                        raise Denied
+                    allowed[key] = old
+                    continue
+                if old and old.rights == "read":
+                    allowed[key] = old if chat is None else old.model_copy(update={"chat": chat})
+                    continue
+                if chat is None or (not self.demo and not change.confirmed):
                     raise Denied
-                start = None
-                if "updates" in rights:
-                    start = old.start_after if old else None
-                    if start is None:
-                        start = await self.catalogue.latest(chat)
-                allowed[key] = Grant(chat=chat, rights=rights, start_after=start)
+                start = None if self.web else await self.catalogue.latest(chat)
+                allowed[key] = Grant(chat=chat, rights="read", start_after=start)
             if self.policies.load() != current:
                 raise Conflict
             self.policies.save(

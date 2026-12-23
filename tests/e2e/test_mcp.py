@@ -87,3 +87,40 @@ async def test_no_error_leak(path, policies, failure, code):
     fake.fetch.side_effect = failure
     async with listen(path, Reading(fake, policies), os.getuid()):
         assert await call(path, History(chat="product")) == {"error": code}
+
+
+async def test_stdio_hides_credentials_before_delivery(path, policies):
+    from tg_scope.application.privacy import HIDDEN
+    from tg_scope.domain.models import Message
+
+    source = AsyncMock()
+    source.fetch.return_value = [
+        Message(
+            peer_id=-11,
+            id=16,
+            date="14:59",
+            sender="Тест",
+            mine=True,
+            text="Пароль для теста DEMO-FAKE-410",
+            attachment=True,
+            reply_to=11,
+        )
+    ]
+    async with listen(path, Reading(source, policies), os.getuid()):
+        params = StdioServerParameters(
+            command=str(Path(sys.executable).with_name("tg-scope")),
+            args=["mcp", "--socket", str(path)],
+        )
+        async with (
+            stdio_client(params) as (incoming, outgoing),
+            ClientSession(incoming, outgoing) as session,
+        ):
+            await session.initialize()
+            history = await session.call_tool("history", {"chat": "product"})
+            assert history.structuredContent["messages"] == [
+                {"id": 16, "text": HIDDEN, "redacted": True}
+            ]
+            assert "DEMO-FAKE" not in str(history.content)
+            search = await session.call_tool("search", {"chat": "product", "query": "DEMO"})
+            assert search.structuredContent["messages"] == []
+            assert "DEMO-FAKE" not in str(search.content)

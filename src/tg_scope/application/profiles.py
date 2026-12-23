@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tg_scope.application.owner import Owner
+from tg_scope.application.privacy import safe_label
 from tg_scope.application.reading import Reading
 from tg_scope.domain.models import Denied, ListChats, Request
 
@@ -18,7 +19,7 @@ class Profile:
     reading: Reading
 
     def metadata(self) -> dict[str, str]:
-        tags = {"profile": self.label}
+        tags = {"profile": safe_label(self.label, 38)}
         if self.owner.web:
             tags["scope"] = "web_window"
         return tags

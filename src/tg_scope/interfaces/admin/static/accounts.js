@@ -299,13 +299,13 @@ $("#profiles").onchange = (e) => {
 $("#add").onclick = () => {
   if (!dirtyCount() || confirm("Отменить несохранённые изменения?")) setup()
 }
-async function showSample(key, right) {
+async function showSample(key) {
   const profile = activeProfile
   const btn = $(".sample")
   btn.disabled = true
   btn.textContent = "Загружаем сообщения…"
   try {
-    const data = await local("sample", { chat: key, right })
+    const data = await local("sample", { chat: key })
     if (
       selected !== key ||
       activeProfile !== profile ||
@@ -317,13 +317,13 @@ async function showSample(key, right) {
     $("#viewModes").hidden = true
     $("#title").textContent = "Проверка чтения"
     $("#subtitle").textContent =
-      "До пяти сообщений через сохранённые права. Они показаны только в этой панели"
+      "Так ИИ получит до пяти сообщений после проверки на пароли и коды. Этот просмотр доступен только тебе"
     const root = $("#content")
     root.replaceChildren()
     for (const item of data.messages) {
       const row = element("div")
       row.append(
-        element("strong", "", item.sender),
+        element("strong", "", item.redacted ? "Защита данных" : item.sender),
         element("p", "", item.text || (item.attachment ? "Вложение" : "Без текста")),
       )
       root.append(row)

@@ -54,11 +54,11 @@ async def test_grants_scoped_to_session():
     assert await reading.run(ListChats()) == {"chats": []}
     with pytest.raises(Denied):
         await reading.run(History(chat=key))
-    for confirmed, kind in [(False, "history"), (True, "updates")]:
+    for confirmed, kind in [(False, "read"), (True, "legacy")]:
         with pytest.raises(Denied):
-            await owner.change(Change(revision=0, grants={key: [kind]}, confirmed=confirmed))
+            await owner.change(Change(revision=0, grants={key: kind}, confirmed=confirmed))
     src.fetch.assert_not_awaited()
-    await owner.change(Change(revision=0, grants={key: ["history"]}, confirmed=True))
+    await owner.change(Change(revision=0, grants={key: "read"}, confirmed=True))
     assert (await reading.run(History(chat=key)))["messages"] == []
     with pytest.raises(Denied):
         await reading.run(Updates(chat=key))

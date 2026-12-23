@@ -64,7 +64,7 @@ async def test_browser(tmp_path):
         await page.locator("#filter").fill("Анна")
         await expect(page.locator(".chat")).to_have_count(1)
         await page.locator(".chat").click()
-        await page.locator("#right-updates").click()
+        await page.locator("#allow-read").click()
         await page.locator("#preview").click()
         await expect(page.locator("#content")).to_contain_text("Анна Волкова")
         await page.locator("#existing").click()
@@ -80,7 +80,7 @@ async def test_browser(tmp_path):
             await page.screenshot(path=os.environ["MOBILE_SCREENSHOT"], full_page=True)
         assert await page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         await page.locator("#rightsTab").click()
-        await page.locator(".clear").click()
+        await page.locator("#allow-read").click()
         await page.locator("#save").click()
         await expect(page.locator("#notice")).to_contain_text("сохранены")
         assert "anna" not in policies.load().grants
@@ -118,7 +118,7 @@ async def test_accounts_browser(tmp_path):
         await page.locator("#begin").click()
         await expect(page.locator("#qr")).to_be_visible()
         await expect(page.locator(".chat")).to_have_count(1)
-        await page.locator("#right-history").click()
+        await page.locator("#allow-read").click()
         await page.locator("#save").click()
         await page.locator("#confirm").click()
         await page.locator(".sample").click()
@@ -130,9 +130,9 @@ async def test_accounts_browser(tmp_path):
         await expect(page.locator("#appHash")).to_be_hidden()
         await page.locator("#begin").click()
         await expect(page.locator("#profiles option")).to_have_count(2)
-        await expect(page.locator("#right-history")).not_to_be_checked()
+        await expect(page.locator("#allow-read")).not_to_be_checked()
         await page.locator("#profiles").select_option(index=0)
-        await expect(page.locator("#right-history")).to_be_checked()
+        await expect(page.locator("#allow-read")).to_be_checked()
         await browser.close()
     await accounts.close()
 
@@ -245,13 +245,13 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
         await expect(page.locator("#messages .bubble")).to_have_count(2)
         await expect(page.locator("#messages .own")).to_contain_text("Ответ")
         assert not (await accounts.profiles.run(ListChats()))["chats"]
-        assert not await page.locator("#right-history").is_checked()
+        assert not await page.locator("#allow-read").is_checked()
         if os.getenv("WEB_UI_SHOT"):
             await page.screenshot(path=os.environ["WEB_UI_SHOT"])
         await expect(page.locator("#right-updates")).to_have_count(0)
         assert not (await accounts.profiles.run(ListChats()))["chats"]
-        for right in ["history", "search", "context"]:
-            await page.locator("#right-" + right).click()
+        await expect(page.get_by_role("switch")).to_have_count(1)
+        await page.get_by_role("switch", name="Разрешить ИИ читать этот чат").click()
         await page.locator("#save").click()
         await expect(page.locator("#subtitle")).to_contain_text("прочитанными")
         assert not (await accounts.profiles.run(ListChats()))["chats"]
@@ -278,7 +278,7 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
         await expect(page.locator("#webWait")).to_be_visible()
         await login_windows[1].set_content(WEB_PAGE)
         await expect(page.locator("#profiles option")).to_have_count(2, timeout=8000)
-        await expect(page.locator("#right-history")).not_to_be_checked()
+        await expect(page.locator("#allow-read")).not_to_be_checked()
         assert paths[2][0] != paths[0][0]
         assert len((await profiles.run(ListChats()))["chats"]) == 1
         await accounts.close()
@@ -343,9 +343,9 @@ async def test_three_panes_sorting_filtering_and_scale(tmp_path):
         await expect(page.locator("#messages")).to_be_empty()
         await page.locator("#list button").click()
         await page.locator(".chat").nth(2).click()
-        await page.locator("#right-history").click()
+        await page.locator("#allow-read").click()
         await page.locator("#reset").click()
-        await expect(page.locator("#right-history")).not_to_be_checked()
+        await expect(page.locator("#allow-read")).not_to_be_checked()
         await expect(page.locator("#save")).to_be_disabled()
         for mode in ["default", "large", "xl"]:
             await page.locator("#scale").click()

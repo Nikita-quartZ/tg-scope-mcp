@@ -44,11 +44,11 @@ def test_strict_contract(payload):
     "request_type",
     [
         History(chat="anna"),
-        History(chat="releases"),
+        History(chat="coffee"),
         History(chat="777000"),
         Search(chat="events", query="DEMO"),
-        Context(chat="engineering", message_id=35),
-        Updates(chat="product"),
+        Context(chat="support", message_id=35),
+        Updates(chat="anna"),
         History(chat="-11"),
     ],
 )

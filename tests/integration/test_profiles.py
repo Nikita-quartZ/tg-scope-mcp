@@ -73,10 +73,8 @@ async def test_profiles_switch_and_restart(tmp_path, fake_telegram):
         0
     ]["title"]
     with pytest.raises(Denied):
-        await second.owner.change(
-            Change(revision=0, grants={first.key: ["history"]}, confirmed=True)
-        )
-    await first.owner.change(Change(revision=0, grants={first.key: ["history"]}, confirmed=True))
+        await second.owner.change(Change(revision=0, grants={first.key: "read"}, confirmed=True))
+    await first.owner.change(Change(revision=0, grants={first.key: "read"}, confirmed=True))
     assert (await auth.profiles.run(History(chat=first.key)))["profile"] == "Работа"
     with pytest.raises(Denied):
         await auth.profiles.run(History(chat=second.key))
@@ -219,9 +217,7 @@ async def test_missing_profile_and_colliding_keys(tmp_path, fake_telegram):
     shared = first.owner.chats
     second.owner.chats = shared
     for profile in (first, second):
-        await profile.owner.change(
-            Change(revision=0, grants={first.key: ["history"]}, confirmed=True)
-        )
+        await profile.owner.change(Change(revision=0, grants={first.key: "read"}, confirmed=True))
     assert (await auth.profiles.run(ListChats()))["chats"] == []
     with pytest.raises(Denied):
         await auth.profiles.run(History(chat=first.key))
@@ -237,10 +233,10 @@ async def test_admin_preview_is_scoped(tmp_path, fake_telegram):
     first = await sign_in(auth, FIRST)
     second = await sign_in(auth, SECOND)
     await first.owner.view()
-    await first.owner.change(Change(revision=0, grants={first.key: ["history"]}, confirmed=True))
+    await first.owner.change(Change(revision=0, grants={first.key: "read"}, confirmed=True))
     origin = "http://127.0.0.1:9012"
     headers = {"origin": origin, "authorization": "Bearer mock"}
-    content = {"chat": first.key, "right": "history"}
+    content = {"chat": first.key}
     app = application(auth, "127.0.0.1:9012", "mock")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
         for key in ["", "unknown", second.key]:

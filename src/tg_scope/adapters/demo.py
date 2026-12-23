@@ -26,9 +26,9 @@ def example() -> Policy:
     return Policy(
         account=0,
         grants={
-            "product": Grant(chat=CHATS[0], rights=["history", "search", "context"]),
-            "engineering": Grant(chat=CHATS[1], rights=["search", "updates"], start_after=38),
-            "releases": Grant(chat=CHATS[3], rights=["updates"], start_after=39),
+            "product": Grant(chat=CHATS[0], rights="read", start_after=40),
+            "engineering": Grant(chat=CHATS[1], rights="read", start_after=38),
+            "releases": Grant(chat=CHATS[3], rights="read", start_after=39),
         },
     )
 

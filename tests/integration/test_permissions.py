@@ -13,15 +13,15 @@ async def test_grants_and_regrant(policies):
     owner = Owner(Demo(), policies, False)
     await owner.view()
     with pytest.raises(Denied):
-        await owner.change(Change(revision=0, grants={"anna": ["history"]}))
+        await owner.change(Change(revision=0, grants={"anna": "read"}))
     with pytest.raises(Denied):
-        await owner.change(Change(revision=0, grants={"unknown": ["history"]}, confirmed=True))
-    await owner.change(Change(revision=0, grants={"engineering": ["updates"]}))
+        await owner.change(Change(revision=0, grants={"unknown": "read"}, confirmed=True))
+    await owner.change(Change(revision=0, grants={"engineering": "read"}))
     assert policies.load().grants["engineering"].start_after == 38
     with pytest.raises(Conflict):
         await owner.change(Change(revision=0, grants={}))
     await owner.change(Change(revision=1, grants={}))
-    await owner.change(Change(revision=2, grants={"engineering": ["updates"]}, confirmed=True))
+    await owner.change(Change(revision=2, grants={"engineering": "read"}, confirmed=True))
     assert policies.load().grants["engineering"].start_after == 40
 
 
@@ -53,7 +53,7 @@ async def test_local_only_owner(policies):
         response = await client.post("/api/view", headers=good, json={})
         assert response.status_code == 200 and "access_hash" not in response.text
         assert response.headers["cache-control"] == "no-store"
-        data = {"revision": 0, "grants": {"anna": ["updates"]}}
+        data = {"revision": 0, "grants": {"anna": "read"}}
         assert (await client.post("/api/save", headers=good, json=data)).status_code == 400
         data["confirmed"] = True
         assert (await client.post("/api/save", headers=good, json=data)).status_code == 200
@@ -159,3 +159,49 @@ async def test_owner_discards_messages_from_other_chat(policies):
     )
     with pytest.raises(Denied):
         await owner.conversation(Conversation(chat="anna"))
+
+
+async def test_one_permission_without_silent_legacy_expansion(policies):
+    from tg_scope.application.reading import Reading
+    from tg_scope.domain.models import Context, Grant, History, Policy, Search, Updates
+
+    source = Demo()
+    owner = Owner(source, policies, False)
+    reader = Reading(source, policies)
+    chat = (await source.dialogs())[0]
+    old = Grant(chat=chat, rights=["updates"], start_after=38)
+    policies.save(Policy(account=0, grants={chat.key: old}))
+    view = await owner.view()
+    assert view["grants"] == {chat.key: "legacy"}
+    for right in ["search", "history", "context", "updates"]:
+        with pytest.raises(ValidationError):
+            Change(revision=0, grants={"anna": [right]}, confirmed=True)
+    with pytest.raises(Denied):
+        await owner.change(Change(revision=0, grants={chat.key: "read"}))
+    await owner.change(
+        Change(revision=0, grants={chat.key: "legacy", "anna": "read"}, confirmed=True)
+    )
+    assert policies.load().grants[chat.key].model_dump() == old.model_dump()
+    for action in [
+        History(chat="product"),
+        Search(chat="product", query="DEMO"),
+        Context(chat="product", message_id=39),
+    ]:
+        with pytest.raises(Denied):
+            await reader.run(action)
+    assert [m["id"] for m in (await reader.run(Updates(chat="product")))["messages"]] == [39, 40]
+    for action in [
+        History(chat="anna"),
+        Search(chat="anna", query="DEMO"),
+        Context(chat="anna", message_id=39),
+    ]:
+        assert (await reader.run(action))["messages"]
+    await owner.change(Change(revision=1, grants={}))
+    for action in [
+        History(chat="anna"),
+        Search(chat="anna", query="DEMO"),
+        Context(chat="anna", message_id=39),
+        Updates(chat="anna"),
+    ]:
+        with pytest.raises(Denied):
+            await reader.run(action)

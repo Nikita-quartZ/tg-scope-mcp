@@ -2,7 +2,8 @@ from typing import Any
 from unicodedata import category
 
 from tg_scope.application.ports import Policies, Reader
-from tg_scope.domain.models import Context, Denied, ListChats, Request, Updates
+from tg_scope.application.privacy import HIDDEN, safe_label, sensitive
+from tg_scope.domain.models import Context, Denied, ListChats, Request, Search, Updates
 
 
 def clean(value: str, size: int) -> str:
@@ -21,8 +22,8 @@ class Reading:
                 "chats": [
                     {
                         "chat": key,
-                        "title": clean(g.chat.title, 100),
-                        "rights": g.rights,
+                        "title": safe_label(g.chat.title, 100),
+                        "rights": g.operations,
                         "start_after": g.start_after,
                     }
                     for key, g in policy.grants.items()
@@ -30,7 +31,7 @@ class Reading:
             }
 
         grant = policy.grants.get(action.chat)
-        if not grant or action.op not in grant.rights:
+        if not grant or action.op not in grant.operations:
             raise Denied
         if isinstance(action, Updates):
             action = action.model_copy(
@@ -42,6 +43,10 @@ class Reading:
             raise Denied
 
         items = sorted({m.id: m for m in rows}.values(), key=lambda m: m.id)
+        hidden = {m.id for m in items if sensitive(m.text)}
+        # Не подтверждаем совпадения внутри скрытого текста даже через результаты поиска
+        if isinstance(action, Search):
+            items = [m for m in items if m.id not in hidden]
         result: dict[str, Any] = {"chat": action.chat}
         if isinstance(action, Updates):
             items = [m for m in items if m.id > action.after_id][: action.limit]
@@ -57,12 +62,15 @@ class Reading:
             result["next_before_id"] = items[-1].id if len(items) == action.limit else None
 
         result["messages"] = [
-            {
+            {"id": m.id, "text": HIDDEN, "redacted": True}
+            if m.id in hidden
+            else {
                 "id": m.id,
-                "date": m.date,
-                "sender": clean(m.sender, 96),
+                "date": safe_label(m.date, 64),
+                "sender": safe_label(m.sender, 96),
                 "mine": m.mine,
                 "text": clean(m.text, 1600),
+                "redacted": False,
                 "truncated": m.truncated or len(m.text) > 1600,
                 "reply_to": m.reply_to,
                 "attachment": m.attachment,

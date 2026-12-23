@@ -11,12 +11,6 @@ const token = (() => {
     return launchKey
   }
 })()
-const permissions = {
-  history: ["История сообщений", "Читать переписку с самого начала, до 25 сообщений за раз"],
-  search: ["Поиск по тексту", "Находить сообщения за всё время по словам и фразам"],
-  context: ["Контекст сообщения", "Читать до 10 сообщений до и после выбранного"],
-  updates: ["Новые сообщения", "Получать сообщения с момента выдачи этого права"],
-}
 const kinds = { group: "Группа", user: "Личный чат", channel: "Канал" }
 let state,
   draft,
@@ -48,9 +42,7 @@ function notify(text = "", error = false) {
 }
 const narrow = matchMedia("(max-width:740px)")
 function isChanged(key) {
-  return Object.keys(permissions).some(
-    (right) => Boolean(draft[key]?.includes(right)) !== Boolean(state.grants[key]?.includes(right)),
-  )
+  return draft[key] !== state.grants[key]
 }
 function dirtyCount() {
   return state ? state.chats.filter((c) => isChanged(c.key)).length : 0
@@ -99,7 +91,9 @@ async function api(method, data = {}) {
     render()
     if (method === "view" && state.demo && selected) loadThread()
     if (method === "save")
-      notify(state.demo ? "Права сохранены для демо-чатов" : "Права сохранены и уже действуют")
+      notify(
+        state.demo ? "Изменения сохранены для демо-чатов" : "Изменения сохранены и уже действуют",
+      )
   } catch (e) {
     if (!state) {
       $("#list").replaceChildren(element("p", "empty", "Попробуй обновить чаты"))
@@ -129,7 +123,7 @@ function identity(chat, target, large = false) {
   const title = element("strong", "", chat.title)
   title.dir = "auto"
   title.title = chat.title
-  const saved = state.grants[chat.key]?.length
+  const saved = Boolean(state.grants[chat.key])
   const kind = chat.missing
     ? "Чат недоступен"
     : state.web && chat.kind === "group"
@@ -225,39 +219,47 @@ function list() {
   target.replaceChildren(fragment)
   target.scrollTop = scroll
 }
-function changeRights(key, rights) {
-  notify()
-  if (rights.length) draft[key] = rights
-  else delete draft[key]
-  render()
+function accessText(key, access) {
+  if (!access) return "Доступ будет закрыт"
+  if (access === "read") return state.web ? "Чтение загруженных сообщений" : "Чтение переписки"
+  const old = {
+    history: "история",
+    search: "поиск",
+    context: "контекст",
+    updates: "новые сообщения",
+  }
+  return "Прежний доступ · " + state.legacy[key].map((op) => old[op]).join(", ")
 }
-const webDescriptions = {
-  history: "Читать сообщения, которые загрузил Telegram Web",
-  search: "Находить сообщения по словам и фразам",
-  context: "Читать сообщения до и после выбранного",
-}
-function option(chat, id, rights) {
-  const [name, desc] = permissions[id]
-  const label = element("label", "option " + id)
-  const glyph = element("span", "glyph")
+function readOption(chat) {
+  const key = chat.key
+  const saved = state.grants[key]
+  const label = element("label", "option read")
   const words = element("span", "words")
-  glyph.append(icon(id))
-  words.append(
-    element("b", "", name),
-    element("span", "explain", state.web ? webDescriptions[id] : desc),
-  )
   const toggle = element("input", "switch")
   toggle.type = "checkbox"
-  toggle.id = "right-" + id
+  toggle.id = "allow-read"
   toggle.setAttribute("role", "switch")
-  toggle.setAttribute("aria-label", name)
-  toggle.checked = rights.includes(id)
-  toggle.disabled = chat.missing
+  toggle.setAttribute("aria-label", "Разрешить ИИ читать этот чат")
+  toggle.setAttribute("aria-describedby", "readDescription")
+  toggle.checked = Boolean(draft[key])
+  toggle.disabled = chat.missing && !saved
   toggle.onchange = () => {
-    changeRights(chat.key, toggle.checked ? [...rights, id] : rights.filter((x) => x !== id))
-    $("#right-" + id).focus({ preventScroll: true })
+    notify()
+    if (toggle.checked) draft[key] = saved || "read"
+    else delete draft[key]
+    render()
+    $("#allow-read").focus({ preventScroll: true })
   }
-  label.append(glyph, words, toggle)
+  const description = element(
+    "span",
+    "explain",
+    saved === "legacy"
+      ? accessText(key, saved)
+      : "Чтение включает поиск по переписке и просмотр соседних сообщений",
+  )
+  description.id = "readDescription"
+  words.append(element("b", "", "Разрешить ИИ читать этот чат"), description)
+  label.append(words, toggle)
   return label
 }
 function render() {
@@ -274,49 +276,55 @@ function render() {
     return
   }
   const key = chat.key,
-    rights = draft[key] || [],
-    saved = state.grants[key] || []
+    saved = state.grants[key]
   const card = element("div", "permissions")
   const heading = element("div", "row summary")
   heading.append(element("h2", "", "Доступ для ИИ"))
-  if (rights.length) {
-    const clear = element("button", "link clear", "Отключить всё")
-    clear.onclick = () => changeRights(key, [])
-    heading.append(clear)
-  }
-  const info = element("div", "permissionsStatus")
-  info.append(
-    element(
-      "span",
-      isChanged(key) ? "changed" : saved.length ? "granted" : "",
-      isChanged(key) ? "Изменения не сохранены" : saved.length ? "Доступ открыт" : "Доступ закрыт",
-    ),
-  )
   const caption = element("p", "settingsName", chat.title)
-  card.append(heading, caption, info)
-  for (const id of Object.keys(permissions)) {
-    if (state.web && id === "updates") continue
-    card.append(option(chat, id, rights))
-  }
-  panel.append(card)
-  if (chat.missing)
-    panel.append(element("p", "advice", "Чат недоступен. Можно отключить все права"))
-  else if (!state.web)
-    panel.append(
+  card.append(heading, caption, readOption(chat))
+  if (isChanged(key))
+    card.append(
+      element(
+        "p",
+        "changeNote changed",
+        draft[key]
+          ? "ИИ получит доступ после сохранения"
+          : "После сохранения ИИ перестанет видеть этот чат",
+      ),
+    )
+  if (chat.missing) card.append(element("p", "advice", "Чат недоступен. Можно закрыть доступ"))
+  else if (saved === "legacy")
+    card.append(
       element(
         "p",
         "advice",
-        !rights.length
-          ? "Включи нужные права и сохрани изменения"
-          : rights.some((r) => r !== "updates")
-            ? "Чтобы скрыть прошлую переписку, оставь только «Новые сообщения»"
-            : "ИИ сможет читать только сообщения, которые появятся после сохранения",
+        "Сохранены прежние ограничения. Для полного чтения отключи доступ, сохрани и выдай его заново",
       ),
     )
-  if (!state.demo && (saved.includes("history") || saved.includes("updates")) && !dirtyCount()) {
+  panel.append(card)
+
+  const protection = element("div", "protection")
+  const title = element("b", "", "Защита данных")
+  title.prepend(icon("shield"))
+  protection.append(
+    title,
+    element(
+      "p",
+      "",
+      "Сообщения с признаками паролей, кодов входа и токенов скрываются от ИИ. Фильтр может пропустить секрет",
+    ),
+    element("p", "", "Ключи и сессия Telegram не передаются через MCP"),
+  )
+  panel.append(protection)
+  const ops = state.legacy[key] || []
+  if (
+    !state.demo &&
+    (saved === "read" || ops.includes("history") || ops.includes("updates")) &&
+    !dirtyCount()
+  ) {
     const sample = element("button", "sample", "Проверить чтение")
     sample.prepend(icon("eye"))
-    sample.onclick = () => showSample(key, saved.includes("history") ? "history" : "updates")
+    sample.onclick = () => showSample(key)
     panel.append(sample)
   }
 }
@@ -329,7 +337,7 @@ function preview(confirming = false, planned = Boolean(dirtyCount())) {
     ? "Сообщения попадут в контекст модели. Подтверди, что участники этих чатов согласны на обработку"
     : planned
       ? "Доступ после сохранения изменений"
-      : "Действующие права в этом аккаунте"
+      : "Сейчас ИИ может читать эти чаты"
   if (confirming && state.web)
     $("#subtitle").textContent += ". Telegram Web может отметить сообщения прочитанными"
   const content = $("#content")
@@ -340,11 +348,7 @@ function preview(confirming = false, planned = Boolean(dirtyCount())) {
     const entry = element("div")
     entry.append(
       element("strong", "", chat.title),
-      element(
-        "p",
-        "",
-        grants[chat.key]?.map((p) => permissions[p][0]).join(" · ") || "Доступ будет закрыт",
-      ),
+      element("p", "", accessText(chat.key, grants[chat.key])),
     )
     content.append(entry)
   }
@@ -366,9 +370,7 @@ $("#confirm").onclick = () => {
   api("save", { revision: state.revision, grants: draft, confirmed: true })
 }
 $("#save").onclick = () => {
-  const expanded = Object.entries(draft).some(([key, rights]) =>
-    rights.some((p) => !state.grants[key]?.includes(p)),
-  )
+  const expanded = Object.keys(draft).some((key) => !state.grants[key])
   if (!state.demo && expanded) preview(true)
   else api("save", { revision: state.revision, grants: draft })
 }

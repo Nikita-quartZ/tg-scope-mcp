@@ -1,5 +1,4 @@
 import asyncio
-import json
 import secrets
 import socket
 import webbrowser
@@ -135,11 +134,13 @@ def application(
                 else:
                     if reader is None:
                         return reject(404)
-                    params = json.loads(data)
-                    key = params["chat"]
-                    if params["right"] == "history":
+                    key = Conversation.model_validate_json(data).chat
+                    grant = reader.policies.load().grants.get(key)
+                    if not grant:
+                        raise Denied
+                    if "history" in grant.operations:
                         result = await reader.run(History(chat=key, limit=5))
-                    elif params["right"] == "updates":
+                    elif "updates" in grant.operations:
                         result = await reader.run(Updates(chat=key, limit=5))
                     else:
                         raise Denied
