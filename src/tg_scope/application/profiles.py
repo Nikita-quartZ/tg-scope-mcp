@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tg_scope.application.owner import Owner
+from tg_scope.application.ports import FrameCheck
 from tg_scope.application.privacy import safe_label
 from tg_scope.application.reading import Reading
 from tg_scope.domain.models import Denied, ListChats, Request
@@ -41,12 +42,20 @@ class Profiles:
             raise Denied
         return self.items[key]
 
-    async def run(self, action: Request) -> dict[str, Any]:
+    async def run(
+        self, action: Request, *, confirm_frames: FrameCheck | None = None
+    ) -> dict[str, Any]:
         if isinstance(action, ListChats):
             rows: list[dict[str, Any]] = []
-            for profile in self.items.values():
+            snapshot = [(p, p.reading.policies.load()) for p in self.items.values()]
+            for profile, _ in snapshot:
                 listing = await profile.reading.run(action)
                 rows.extend({**row, **profile.metadata()} for row in listing["chats"])
+            if any(
+                self.items.get(p.key) is not p or p.reading.policies.load() != policy
+                for p, policy in snapshot
+            ):
+                raise Denied
             occurrences = Counter(row["chat"] for row in rows)
             return {"chats": [row for row in rows if occurrences[row["chat"]] == 1]}
         matches = [
@@ -55,7 +64,7 @@ class Profiles:
         if len(matches) != 1:
             raise Denied
         profile = matches[0]
-        result = await profile.reading.run(action)
+        result = await profile.reading.run(action, confirm_frames=confirm_frames)
         if self.items.get(profile.key) is not profile:
             raise Denied
         return {**result, **profile.metadata()}

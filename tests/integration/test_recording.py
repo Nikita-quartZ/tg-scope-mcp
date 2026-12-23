@@ -179,37 +179,106 @@ async def test_reject_oversized_browser_download_in_progress(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "choice", ["missing", "decline", "false", "wrong_type", "timeout", "accept"]
+    "choice", ["missing", "decline", "timeout", "accept", "revoked", "disconnected"]
 )
-async def test_video_frames_require_an_explicit_form(choice, monkeypatch, tmp_path):
-    from tg_scope.interfaces.mcp import server
+async def test_frames_protected_at_socket(choice, monkeypatch, policies):
+    import asyncio
+    import os
+    import tempfile
+    from pathlib import Path
 
-    forms = SimpleNamespace(form={}, url=None) if choice != "missing" else None
-    client = SimpleNamespace(capabilities=SimpleNamespace(elicitation=forms))
-    prompt = AsyncMock(
-        return_value=SimpleNamespace(
-            action="decline" if choice == "decline" else "accept",
-            content={"share": 1 if choice == "wrong_type" else choice != "false"},
-        )
+    from tg_scope.application.owner import Owner
+    from tg_scope.application.review import Decision, Reviews
+    from tg_scope.transport.local import call, listen
+
+    source = Source()
+    source.recording.return_value = MSG.model_copy(update={"media_type": "video"}), b"video"
+    # Даже если декодер проигнорировал флаг, служба не должна пропускать изображения
+    detect = AsyncMock(
+        return_value={
+            "segments": [{"text": "встреча"}],
+            "frames": ["private"],
+            "frame_seconds": [61],
+        }
     )
-    if choice == "timeout":
-        prompt.side_effect = TimeoutError
-    ctx = SimpleNamespace(
-        request_id=2,
-        session=SimpleNamespace(client_params=client, elicit_form=prompt),
+    monkeypatch.setattr(recognition, "recognize", detect)
+    reviews = Reviews(
+        Owner(source, policies, True), lifetime=0.1 if choice == "timeout" else 3, cooldown=0
     )
-    monkeypatch.setattr(
-        server,
-        "call",
-        AsyncMock(
-            return_value={"chats": [{"chat": "product", "title": "Тест", "can_read_media": True}]}
-        ),
-    )
-    assert (await server.allow_frames(ctx, tmp_path, REQ)) == (choice == "accept")
-    assert prompt.await_count == (0 if choice == "missing" else 1)
+    opened = asyncio.get_running_loop().create_future()
+
+    async def capture(token):
+        opened.set_result(("Bearer " + token).encode())
+        return True
+
+    reviews.open = capture
+    query = REQ.model_copy(update={"include_frames": True, "start_seconds": 60})
+    for key in ["approve", "token", "confirmed"]:
+        with pytest.raises(ValidationError):
+            Packet.model_validate(query.model_dump() | {key: True})
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        sock = Path(directory) / "s"
+        async with listen(
+            sock,
+            Reading(source, policies),
+            os.getuid(),
+            reviews=reviews if choice != "missing" else None,
+        ):
+            plain = await call(sock, REQ)
+            assert "frames" not in plain and "frame_seconds" not in plain and not opened.done()
+            job = asyncio.create_task(call(sock, query))
+            if choice != "missing":
+                header = await asyncio.wait_for(opened, 2)
+                info = reviews.info(header)
+                assert (
+                    info["action"] == "frames"
+                    and info["message_id"] == 7
+                    and info["start_seconds"] == 60
+                )
+                assert (
+                    info["profile"] == "Демо" and info["peer_id"] == "-11" and info["revision"] == 0
+                )
+                if choice == "disconnected":
+                    job.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await job
+                    async with asyncio.timeout(1):
+                        while reviews.pending:  # noqa: ASYNC110
+                            await asyncio.sleep(0.01)
+                    with pytest.raises(Denied):
+                        await reviews.decide(header, Decision(approve=True))
+                    return
+                if choice == "revoked":
+                    policies.save(Policy(account=0, revision=1))
+                    with pytest.raises(Denied):
+                        await reviews.decide(header, Decision(approve=True))
+                    assert (await job) == {"error": "access_denied"}
+                    return
+                if choice != "timeout":
+                    assert await reviews.decide(header, Decision(approve=choice == "accept")) == (
+                        choice == "accept"
+                    )
+            response = await job
+            assert response["transcript"] == "встреча"
+            if choice == "accept":
+                assert response["frames"] == ["private"] and response["frame_seconds"] == [61]
+            else:
+                assert response["frames_status"] == "not_approved"
+                assert (
+                    "frames" not in response
+                    and "frame_seconds" not in response
+                    and "private" not in str(response)
+                )
+            if choice != "missing":
+                with pytest.raises(Denied):
+                    await reviews.decide(header, Decision(approve=True))
+            else:
+                assert not detect.await_args.args[1].include_frames
 
 
-async def test_silent_video_can_continue_without_repeating_or_sharing_frames(monkeypatch):
+async def test_silent_video_can_continue_without_repeating_or_sharing_frames(
+    media_workspace, monkeypatch
+):
     import json
 
     async def run(*cmd, data=None):

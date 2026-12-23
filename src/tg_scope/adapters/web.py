@@ -5,7 +5,6 @@ import os
 import secrets
 import shutil
 import sys
-import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
@@ -16,7 +15,9 @@ from playwright.async_api import BrowserContext, Download, Page, Playwright, asy
 from pydantic import Field
 
 from tg_scope.adapters import recognition
+from tg_scope.adapters import scratch as media_work
 from tg_scope.adapters.storage import private_directory, read_private, write_private
+from tg_scope.adapters.web_identity import DIALOGS, Binding, identify, verify_binding
 from tg_scope.application.owner import Owner
 from tg_scope.application.privacy import sensitive
 from tg_scope.application.profiles import Profile, Profiles
@@ -39,7 +40,6 @@ from tg_scope.domain.models import (
 )
 
 URL = "https://web.telegram.org/a/"
-DIALOGS = "#LeftColumn .chat-list:visible"
 QR = "#auth-qr-form .qr-inner.shown .qr-container svg"
 LOGIN = "#auth-qr-form:visible, #auth-phone-number-form:visible, #auth-password-form:visible, #auth-code-form:visible, .auth-form:visible"
 BUBBLES = "#MiddleColumn .MessageList .Message[data-message-id]"
@@ -87,29 +87,33 @@ class LiveRights:
         return uuid5(NAMESPACE_OID, f"web-{self.profile}-{peer}").hex
 
     def restore(self, chats: list[Chat]) -> None:
-        if not self.pending or not self.enabled:
+        if not self.enabled:
             return
         if self.read() != self.saved:
             raise Conflict
-        added = {
+        selected = self.pending.union(self.policy.grants)
+        active = {
             c.key: Grant(chat=c, rights="read")
             for c in chats
-            if c.key in self.pending
-            and c.peer_id not in (0, 777000)
-            and c.key == self.key(c.peer_id)
+            if c.key in selected and c.peer_id not in (0, 777000) and c.key == self.key(c.peer_id)
         }
-        if added:
+        if active != self.policy.grants:
             self.policy = Policy(
                 account=self.policy.account,
                 revision=self.policy.revision + 1,
-                grants=self.policy.grants | added,
+                grants=active,
             )
-            self.pending.difference_update(added)
+            self.pending = selected.difference(active)
 
     def load(self) -> Policy:
         return self.policy if self.enabled else Policy(account=self.policy.account)
 
     def save(self, policy: Policy) -> None:
+        self.save_selection(policy, set())
+
+    def save_selection(self, policy: Policy, pending: set[str]) -> None:
+        if not pending <= self.pending or len(pending) + len(policy.grants) > 500:
+            raise Denied
         if not self.enabled or self.policy.account != policy.account:
             raise Denied
         if self.path is not None and self.read() != self.saved:
@@ -126,10 +130,11 @@ class LiveRights:
             updated = Selection(
                 profile=self.profile,
                 revision=policy.revision,
-                keys=sorted(self.pending.union(policy.grants)),
+                keys=sorted(pending.union(policy.grants)),
             )
             write_private(self.path, updated)
             self.saved = updated
+        self.pending = set(pending)
         self.policy = policy
 
 
@@ -214,12 +219,23 @@ class WebSource:
     decoder = recognition
 
     def __init__(
-        self, page: Page, link: WebLink, rights: LiveRights, downloads: Path | None = None
+        self,
+        page: Page,
+        link: WebLink,
+        rights: LiveRights,
+        downloads: Path | None = None,
+        *,
+        binding: Binding | None = None,
     ) -> None:
+        if rights.path is not None:
+            if binding is None or binding.profile != link.key:
+                raise Denied
+            verify_binding(rights.path.parent, binding)
         self.cards: dict[str, Card] = {}
         self.page = page
         self.link = link
         self.rights = rights
+        self.binding = binding
         self.interrupted = False
         self.lock = asyncio.Lock()
         self.downloads = downloads
@@ -255,9 +271,38 @@ class WebSource:
             self.disable()
             raise Denied
 
+    async def verify_owner(self) -> None:
+        if self.binding is None:
+            return
+        try:
+            await self.ensure()
+            if await identify(self.page, self.link.key) != self.binding or self.rights.path is None:
+                raise Denied
+            verify_binding(self.rights.path.parent, self.binding)
+            await self.ensure()
+        except BaseException:
+            self.disable()
+            raise
+
+    async def check_identity(self) -> None:
+        async with self.lock:
+            await self.verify_owner()
+
+    async def open_document(self, url: str) -> None:
+        # Меняем документ целиком. Смена одного фрагмента URL не всегда открывает чат
+        self.interrupted = True
+        await self.page.goto("about:blank", timeout=2500)
+        await self.page.goto(url, wait_until="domcontentloaded", timeout=12500)
+        self.interrupted = False
+        await self.ensure()
+
     async def dialogs(self) -> list[Chat]:
         async with self.lock:
             await self.ensure()
+            if self.binding is not None and (self.cards or self.page.url != URL):
+                # После прокрутки Telegram может оставить в DOM только конец списка даже при scrollTop=0
+                await self.open_document(URL)
+            await self.verify_owner()
             listing = self.page.locator(DIALOGS).first
             await listing.wait_for(state="visible", timeout=15000)
             found: dict[int, Chat] = {}
@@ -337,6 +382,7 @@ class WebSource:
             await self.ensure()
             # Для виртуального списка порядок элементов DOM не совпадает с визуальным
             result = [found[key] for key in sorted(found, key=lambda k: positions[k])]
+            await self.verify_owner()
             self.rights.restore(result)
             self.cards = cards
             return result
@@ -402,6 +448,7 @@ class WebSource:
                 await verify()
                 body = await asyncio.to_thread(path.read_bytes)
                 await verify()
+                await self.verify_owner()
                 return msg, body
             except Denied:
                 raise
@@ -425,12 +472,8 @@ class WebSource:
             raise Denied
         await self.ensure()
         page = self.page
-        # Новый документ исключает сообщения предыдущего чата во время анимации перехода
-        self.interrupted = True
-        await page.goto("about:blank", timeout=2500)
-        await page.goto(f"{URL}#{chat.peer_id}", wait_until="domcontentloaded", timeout=12500)
-        self.interrupted = False
-        await self.ensure()
+        await self.verify_owner()
+        await self.open_document(f"{URL}#{chat.peer_id}")
         proof = f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]'
         await page.locator(proof).first.wait_for(state="visible", timeout=6500)
         await page.locator(BUBBLES + ", #MiddleColumn .MessageList .empty").first.wait_for(
@@ -507,6 +550,7 @@ class WebSource:
         await self.ensure()
         if data is None:
             raise Denied
+        await self.verify_owner()
         # В Telegram Web часто есть только фрагмент текста. Не переходим по ссылке
         # из цитаты и не загружаем другие диалоги. Учитываем весь текущий список до поиска
         for item in data:
@@ -587,10 +631,10 @@ class WebAccounts:
             raise WebError("browser") from None
         self.pending = (link, active)
 
-    async def attach(self, link: WebLink) -> None:
+    async def attach(self, link: WebLink, expected: Binding | None = None) -> None:
         folder = self.root / link.key
         private_directory(folder)
-        scratch = tempfile.TemporaryDirectory(prefix="tg-scope-download-")
+        scratch = media_work.downloads()
         downloads = Path(scratch.name)
         try:
             context = await browser(await self.driver(), folder / "browser", False, downloads)
@@ -603,8 +647,12 @@ class WebAccounts:
             await page.locator(DIALOGS).first.wait_for(state="visible", timeout=30000)
             if not safe_page(page) or await page.locator(LOGIN).first.is_visible():
                 raise WebError("expired")
+            current = await identify(page, link.key)
+            if expected is not None and current != expected:
+                raise Denied
+            verify_binding(folder, current, enroll=expected is not None)
             rights = LiveRights(link, folder)
-            source = WebSource(page, link, rights, downloads)
+            source = WebSource(page, link, rights, downloads, binding=current)
             owner = Owner(source, rights, False, web=True)
             if rights.pending:
                 await owner.view()
@@ -651,10 +699,15 @@ class WebAccounts:
                 self.ready.touch(mode=0o600)
             return None
         # После входа окно закрывается. Дальнейшее чтение идёт в том же профиле без видимого окна
+        try:
+            expected = await identify(page, link.key)
+        except Exception:
+            await self.cancel()
+            raise WebError("identity") from None
         await self.cancel(keep=True)
         write_private(self.root / link.key / "link.json", link)
         try:
-            await self.attach(link)
+            await self.attach(link, expected)
         except Exception:
             self.failed.append(link.label)
             raise WebError("reconnect") from None

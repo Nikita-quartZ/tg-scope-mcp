@@ -8,8 +8,9 @@ from time import monotonic
 from typing import Any, Literal
 
 from tg_scope.application.owner import Change, Owner
+from tg_scope.application.privacy import safe_label
 from tg_scope.application.profiles import Profiles
-from tg_scope.domain.models import AccessRequest, Chat, Denied, Model, ModeRequest
+from tg_scope.domain.models import AccessRequest, Chat, Denied, Model, ModeRequest, ReadMedia
 
 
 class Decision(Model):
@@ -73,10 +74,15 @@ class Reviews:
 
     async def plan_chat(self, spec: AccessRequest) -> Plan:
         profile, owner = self.resolve(spec)
-        if not owner.chats:
-            async with asyncio.timeout(7):
+        previous = self.target(owner, spec) if owner.chats else None
+        if not owner.demo or previous is None:
+            async with asyncio.timeout(12):
                 await owner.view()
         chat = self.target(owner, spec)
+        if previous and (previous.key, previous.peer_id) != (chat.key, chat.peer_id):
+            raise Denied
+        if spec.action == "grant" and chat.key not in owner.chats:
+            raise Denied
         revision = owner.policies.load().revision
 
         def unchanged() -> bool:
@@ -90,6 +96,7 @@ class Reviews:
             grants: dict[str, Literal["read", "legacy"]] = {
                 k: "read" if g.rights == "read" else "legacy" for k, g in policy.grants.items()
             }
+            grants.update(dict.fromkeys(owner.deferred(), "read"))
             if spec.action == "grant":
                 grants[chat.key] = "read"
             else:
@@ -100,18 +107,75 @@ class Reviews:
             )
 
         return Plan(
-            {"chat": chat.title, "profile": profile, "action": spec.action, "web": owner.web},
+            {
+                "chat": safe_label(chat.title, 100),
+                "profile": safe_label(profile, 38),
+                "action": spec.action,
+                "web": owner.web,
+                "kind": chat.kind,
+                "peer_id": str(chat.peer_id),
+            },
             apply,
         )
 
-    async def request(self, spec: AccessRequest | ModeRequest) -> dict[str, Any]:
+    async def approve_frames(self, query: ReadMedia, chat: Chat, valid: Callable[[], bool]) -> bool:
+        # План формируется в службе для одного уже загруженного отрезка и не входит в Packet
+        if not query.include_frames or not valid() or query.chat != chat.key:
+            return False
+        profiles = self.source
+        if isinstance(profiles, Owner):
+            if not profiles.demo:
+                return False
+            owner, label = profiles, "Демо"
+
+            def attached() -> bool:
+                return True
+        else:
+            matches = [
+                p for p in profiles.items.values() if chat.key in p.reading.policies.load().grants
+            ]
+            if len(matches) != 1:
+                return False
+            profile = matches[0]
+            owner, label = profile.owner, profile.label
+
+            def attached() -> bool:
+                return profiles.items.get(profile.key) is profile
+
+        policy = owner.policies.load()
+        grant = policy.grants.get(chat.key)
+        if not grant or grant.chat != chat or grant.rights != "read":
+            return False
+
+        async def apply(current: Callable[[], bool]) -> None:
+            if not current() or not attached() or not valid() or owner.policies.load() != policy:
+                raise Denied
+
+        details = {
+            "action": "frames",
+            "web": owner.web,
+            "profile": safe_label(label, 38),
+            "chat": safe_label(chat.title, 100),
+            "kind": chat.kind,
+            "peer_id": str(chat.peer_id),
+            "message_id": query.message_id,
+            "start_seconds": query.start_seconds,
+            "revision": policy.revision,
+        }
+        return bool((await self.request(Plan(details, apply)))["status"] == "approved")
+
+    async def request(self, spec: AccessRequest | ModeRequest | Plan) -> dict[str, Any]:
         denied = {"status": "not_approved"}
         if self.open is None or self.lock.locked() or monotonic() < self.next:
             return denied
         async with self.lock:
             self.next = monotonic() + self.cooldown
             try:
-                if isinstance(spec, ModeRequest):
+                lifetime = self.lifetime
+                if isinstance(spec, Plan):
+                    plan = spec
+                    lifetime = min(lifetime, 30)
+                elif isinstance(spec, ModeRequest):
                     if self.plan_mode is None:
                         return denied
                     plan = await self.plan_mode(spec)
@@ -119,11 +183,11 @@ class Reviews:
                     plan = await self.plan_chat(spec)
                 task = Pending(
                     plan,
-                    monotonic() + self.lifetime,
+                    monotonic() + lifetime,
                     asyncio.get_running_loop().create_future(),
                 )
                 self.pending = task
-                async with asyncio.timeout(self.lifetime):
+                async with asyncio.timeout(lifetime):
                     if not await self.open(task.token):
                         return denied
                     task.opened.set()
@@ -135,6 +199,7 @@ class Reviews:
                 if self.pending is not None:
                     self.pending.opened.set()
                 self.pending = None
+                self.next = monotonic() + self.cooldown
         return denied
 
     def verify(self, header: bytes) -> Pending:

@@ -242,7 +242,12 @@ async def panel(owner: Owner | Accounts | None, *, reviews: Reviews | None = Non
             url = f"http://{host}/#{token}"
             print("Панель доступна 30 минут. Для остановки нажми Ctrl+C", flush=True)
             if not await asyncio.to_thread(webbrowser.open, url):
-                print("Открой локально и не передавай ссылку другим", url, flush=True)
+                print(
+                    "Не удалось открыть панель. Проверь браузер по умолчанию и перезапусти TG Scope",
+                    flush=True,
+                )
+                server.should_exit = True
+                return
             await ready.wait()
             print("Вкладка панели авторизована", flush=True)
             if isinstance(owner, Accounts):

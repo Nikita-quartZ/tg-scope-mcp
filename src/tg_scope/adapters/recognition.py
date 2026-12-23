@@ -7,10 +7,10 @@ import math
 import os
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
+from tg_scope.adapters.scratch import decoding, locations
 from tg_scope.domain.models import ReadMedia
 
 MODEL = "ggml-small-q5_1.bin"
@@ -32,9 +32,59 @@ def model_path() -> Path:
     )
 
 
+def decoder_command(cmd: tuple[str, ...], directory: Path, private: Path) -> list[str]:
+    binary = shutil.which(cmd[0])
+    if not binary:
+        raise ValueError("media_decode")
+    command = [binary, *cmd[1:]]
+    if sys.platform == "darwin":
+        # Передаём пути параметрами, не вставляем их в текст профиля
+        profile = """(version 1)
+            (deny default)
+            (allow process-exec file-map-executable sysctl-read mach-lookup file-read-metadata)
+            (allow file-read*
+                (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/System") (subpath "/Library")
+                (subpath "/private/etc") (subpath "/opt/homebrew")
+                (subpath (param "RUNTIME")) (subpath (param "VENV"))
+                (subpath (param "PACKAGE")) (literal (param "MODEL"))
+                (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null"))
+            (allow file-read* file-write* (subpath (param "JOB")) (literal "/dev/null"))
+            (deny file-read* file-write*
+                (require-all (subpath (param "PRIVATE")) (require-not (subpath (param "JOB")))))
+        """
+        command = [
+            "/usr/bin/sandbox-exec",
+            "-D",
+            f"PRIVATE={private}",
+            "-D",
+            f"JOB={directory}",
+            "-D",
+            f"VENV={Path(sys.prefix).resolve()}",
+            "-D",
+            f"RUNTIME={Path(sys.base_prefix).resolve()}",
+            "-D",
+            f"PACKAGE={Path(__file__).resolve().parent.parent}",
+            "-D",
+            f"MODEL={model_path().resolve()}",
+            "-p",
+            profile,
+            *command,
+        ]
+    return command
+
+
 async def run(*cmd: str, data: bytes | None = None) -> bytes:
+    directory, private = locations()
+    command = decoder_command(cmd, directory, private)
     child = await asyncio.create_subprocess_exec(
-        *cmd,
+        *command,
+        env={
+            "HOME": str(directory),
+            "TMPDIR": str(directory),
+            "PATH": os.defpath,
+            "LANG": "en_US.UTF-8",
+        },
+        cwd=directory,
         stdin=asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -56,7 +106,7 @@ async def run(*cmd: str, data: bytes | None = None) -> bytes:
 async def recognize(data: bytes, query: ReadMedia, kind: str) -> dict[str, Any]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         return {"error": "ffmpeg_missing"}
-    with tempfile.TemporaryDirectory(prefix="tg-scope-") as folder:
+    with decoding() as folder:
         path = Path(folder) / "media"
         await asyncio.to_thread(path.write_bytes, data)
         probe = json.loads(
@@ -121,7 +171,11 @@ async def recognize(data: bytes, query: ReadMedia, kind: str) -> dict[str, Any]:
             )
             if pcm:
                 text = await run(
-                    sys.executable, "-m", "tg_scope.adapters.speech", str(model.resolve()), data=pcm
+                    sys.executable,
+                    "-I",
+                    str(Path(__file__).with_name("speech.py")),
+                    str(model.resolve()),
+                    data=pcm,
                 )
                 segments = json.loads(text)
                 if len(text) > 48000:

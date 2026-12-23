@@ -16,6 +16,7 @@ const errors = {
   unlock: "Неверный пароль хранилища или повреждён файл",
   password: "Проверь облачный пароль Telegram",
   duplicate: "Этот аккаунт уже подключён",
+  identity: "Не удалось проверить владельца Telegram. Проверь аккаунт и войди заново",
   reconnect: "Вход сохранён. Перезапусти панель для повторного подключения",
   limit: "Telegram временно ограничил запросы. Повтори позже",
 }
@@ -196,9 +197,11 @@ async function showAccounts(data) {
   }
   if (!data.demo && !data.profiles?.length) {
     setup(!data.locked)
-    if (data.openWeb) $("#entry").requestSubmit()
+    if (data.openWeb && !data.failed?.length) $("#entry").requestSubmit()
     if (data.failed?.length)
-      errorText("Не удалось открыть сеансы. Проверь сеть и перезапусти панель")
+      errorText(
+        "Не удалось подтвердить сеанс Telegram. Выбор чатов сохранён, чтение приостановлено. Проверь сеть и перезапусти панель. Для другого аккаунта добавь новый профиль",
+      )
     return
   }
   $("#qr").removeAttribute("src")

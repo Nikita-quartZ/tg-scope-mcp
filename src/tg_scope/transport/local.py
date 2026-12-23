@@ -8,7 +8,7 @@ import socket
 import stat
 import struct
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -60,6 +60,32 @@ def prepare(path: Path) -> None:
                 raise Denied
 
 
+def restrict_socket(path: Path, uid: int) -> None:
+    if uid != os.getuid():
+        # Для двух пользователей нужна общая группа каталога сокета
+        gid = path.parent.stat().st_gid
+        if path.stat().st_gid != gid:
+            os.chown(path, -1, gid)
+        os.chmod(path, 0o660)
+    else:
+        os.chmod(path, 0o600)
+
+
+async def connected(
+    reader: asyncio.StreamReader, operation: Coroutine[Any, Any, dict[str, Any]]
+) -> dict[str, Any] | None:
+    # Отключение или вторая команда отменяют запрос и его одноразовое подтверждение
+    reply = asyncio.create_task(operation)
+    closed = asyncio.create_task(reader.read(1))
+    try:
+        await asyncio.wait([reply, closed], return_when=asyncio.FIRST_COMPLETED)
+        return None if closed.done() else reply.result()
+    finally:
+        closed.cancel()
+        reply.cancel()
+        await asyncio.gather(reply, closed, return_exceptions=True)
+
+
 @asynccontextmanager
 async def listen(
     path: Path, reading: Reading | Profiles, uid: int, *, reviews: Reviews | None = None
@@ -80,16 +106,18 @@ async def listen(
             if isinstance(request, (AccessRequest, ModeRequest)):
                 if reviews is None:
                     raise Denied
-                # Прерываем запрос, когда клиент закрыл соединение или прислал второй пакет
-                async with asyncio.timeout(56), asyncio.TaskGroup() as group:
-                    reply = group.create_task(reviews.request(request))
-                    closed = group.create_task(reader.read(1))
-                    await asyncio.wait([reply, closed], return_when=asyncio.FIRST_COMPLETED)
-                    if reply.done():
-                        closed.cancel()
-                        output = reply.result()
-                    else:
-                        reply.cancel()
+                async with asyncio.timeout(60):
+                    output = await connected(reader, reviews.request(request))
+            elif (
+                isinstance(request, ReadMedia)
+                and request.include_frames
+                and reviews is not None
+                and reviews.open is not None
+            ):
+                async with asyncio.timeout(87), gate:
+                    output = await connected(
+                        reader, reading.run(request, confirm_frames=reviews.approve_frames)
+                    )
             else:
                 async with asyncio.timeout(52 if isinstance(request, ReadMedia) else 25), gate:
                     output = await reading.run(request)
@@ -117,7 +145,7 @@ async def listen(
         sock.close()
         raise
     try:
-        os.chmod(path, 0o600 if uid == os.getuid() else 0o666)
+        restrict_socket(path, uid)
         server = await asyncio.start_unix_server(handle, sock=sock, limit=4096)
         async with server:
             yield
@@ -129,7 +157,11 @@ async def listen(
 async def call(path: Path, action: WireRequest) -> dict[str, Any]:
     try:
         async with asyncio.timeout(
-            59 if isinstance(action, (AccessRequest, ModeRequest, ReadMedia)) else 30
+            90
+            if isinstance(action, ReadMedia) and action.include_frames
+            else 63
+            if isinstance(action, (AccessRequest, ModeRequest, ReadMedia))
+            else 30
         ):
             reader, writer = await asyncio.open_unix_connection(path, limit=512 * 1024)
             try:

@@ -254,3 +254,20 @@ async def test_admin_preview_is_scoped(tmp_path, fake_telegram):
         denied = await client.post("/api/status", headers={"origin": origin}, json={})
         assert denied.status_code == 403
     await auth.close()
+
+
+async def test_revoked_first_profile_while_listing_second(tmp_path, fake_telegram):
+    auth = Accounts(tmp_path)
+    first = await sign_in(auth, FIRST)
+    second = await sign_in(auth, SECOND)
+    await first.owner.view()
+    await first.owner.change(Change(revision=0, grants={first.key: "read"}, confirmed=True))
+
+    async def revoke(action):
+        await first.owner.change(Change(revision=1, grants={}))
+        return {"chats": []}
+
+    second.reading.run = AsyncMock(side_effect=revoke)
+    with pytest.raises(Denied):
+        await auth.profiles.run(ListChats())
+    await auth.close()

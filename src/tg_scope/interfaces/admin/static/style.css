@@ -1741,3 +1741,15 @@ dialog h2 {
     padding-block: 0.25rem;
   }
 }
+
+.revokeAll {
+  width: 100%;
+  color: #b63232;
+  background: #fff3f3;
+  border-radius: 10px;
+  margin: 4px 0 12px;
+  font-weight: 600;
+}
+.revokeAll:hover {
+  background: #ffe2e2;
+}

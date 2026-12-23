@@ -1,7 +1,7 @@
 from typing import Any
 from unicodedata import category
 
-from tg_scope.application.ports import Policies, Reader, RecordingSource
+from tg_scope.application.ports import BoundAccount, FrameCheck, Policies, Reader, RecordingSource
 from tg_scope.application.privacy import HIDDEN, safe_label, sensitive
 from tg_scope.application.replies import index_rows, parent_id, preview, supplement, thread
 from tg_scope.domain.models import Context, Denied, ListChats, ReadMedia, Request, Search, Updates
@@ -16,9 +16,15 @@ class Reading:
         self.source = source
         self.policies = policies
 
-    async def run(self, action: Request) -> dict[str, Any]:
+    async def run(
+        self, action: Request, *, confirm_frames: FrameCheck | None = None
+    ) -> dict[str, Any]:
         policy = self.policies.load()
         if isinstance(action, ListChats):
+            if policy.grants and isinstance(self.source, BoundAccount):
+                await self.source.check_identity()
+                if self.policies.load() != policy:
+                    raise Denied
             return {
                 "chats": [
                     {
@@ -39,9 +45,30 @@ class Reading:
                 raise Denied
             from tg_scope.application.media import inspect_recording
 
-            return await inspect_recording(
-                self.source, grant.chat, action, lambda: self.policies.load() == policy
+            def valid() -> bool:
+                return self.policies.load() == policy
+
+            query = (
+                action if confirm_frames else action.model_copy(update={"include_frames": False})
             )
+            result = await inspect_recording(self.source, grant.chat, query, valid)
+            video = result.get("media_type") in ("video", "round")
+            requested = video and action.include_frames
+            approved = False
+            if requested and result.get("frames") and confirm_frames is not None:
+                approved = await confirm_frames(action, grant.chat, valid) is True
+            if not approved:
+                frames = result.pop("frames", None)
+                result.pop("frame_seconds", None)
+                if requested:
+                    result["frames_status"] = (
+                        "not_approved" if frames or confirm_frames is None else "unavailable"
+                    )
+            if isinstance(self.source, BoundAccount):
+                await self.source.check_identity()
+            if not valid():
+                raise Denied
+            return result
         if not grant or action.op not in grant.operations:
             raise Denied
         if isinstance(action, Context) and action.mode == "thread" and grant.rights != "read":
@@ -61,7 +88,7 @@ class Reading:
         # Не подтверждаем совпадения внутри скрытого текста даже через результаты поиска
         if isinstance(action, Search):
             items = [m for m in items if m.id not in hidden]
-        result: dict[str, Any] = {"chat": action.chat}
+        result = {"chat": action.chat}
         if isinstance(action, Updates):
             items = [m for m in items if m.id > action.after_id][: action.limit]
             result["next_after_id"] = items[-1].id if items else action.after_id

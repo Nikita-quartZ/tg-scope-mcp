@@ -182,7 +182,7 @@ def test_only_selected_profile_keys_survive_reload(tmp_path):
         LiveRights(WebLink(key="c" * 24, label="Личный"), tmp_path)
     restored = LiveRights(LINK, tmp_path)
     restored.restore([one, two, chat(47)])
-    assert set(restored.load().grants) == {two.key}
+    assert not restored.load().grants and not restored.pending
     allow(restored)
     restored = LiveRights(LINK, tmp_path)
     restored.restore([one, two])
@@ -224,3 +224,107 @@ def test_in_memory_web_rejects_mismatched_grants():
             )
         )
     assert not store.load().grants
+
+
+async def test_suspended_chat_can_be_kept_or_revoked_without_loading_it(tmp_path):
+    from tg_scope.domain.models import Conflict
+
+    rights = LiveRights(LINK, tmp_path)
+    one, two = [Chat(key=rights.key(n), peer_id=n, kind="user", title=str(n)) for n in (45, 46)]
+    source = SimpleNamespace(dialogs=AsyncMock(return_value=[one, two]))
+    owner = Owner(source, rights, False, web=True)
+    await owner.view()
+    await owner.change(
+        Change(revision=0, grants={one.key: "read", two.key: "read"}, confirmed=True)
+    )
+    source.dialogs.return_value = [one]
+    rights = LiveRights(LINK, tmp_path)
+    rights.restore([one])
+    owner = Owner(source, rights, False, web=True)
+    state = await owner.view()
+    assert state["deferred"] == [two.key] and state["grants"][two.key] == "read"
+    assert state["chats"][-1]["missing"] and state["chats"][-1]["deferred"]
+    assert [row["chat"] for row in (await Reading(source, rights).run(ListChats()))["chats"]] == [
+        one.key
+    ]
+    kept = await owner.change(Change(revision=state["revision"], grants={two.key: "read"}))
+    assert kept["deferred"] == [two.key] and not rights.load().grants
+    assert LiveRights(LINK, tmp_path).pending == {two.key}
+    with pytest.raises(Conflict):
+        await owner.change(Change(revision=state["revision"], grants={}))
+    empty = await owner.change(Change(revision=kept["revision"], grants={}))
+    assert not empty["deferred"] and not empty["grants"]
+    restored = LiveRights(LINK, tmp_path)
+    restored.restore([one, two])
+    assert not restored.load().grants and not restored.pending
+
+
+def test_binding_must_match_account_and_profile_and_never_autobinds_old_selection(tmp_path):
+    from tg_scope.adapters.web_identity import Binding, verify_binding
+
+    binding = Binding(profile=LINK.key, account="a" * 32)
+    with pytest.raises(Denied):
+        verify_binding(tmp_path, binding)
+    (tmp_path / "selection.json").write_text("{}")
+    with pytest.raises(Denied):
+        verify_binding(tmp_path, binding, enroll=True)
+    (tmp_path / "selection.json").unlink()
+    verify_binding(tmp_path, binding, enroll=True)
+    verify_binding(tmp_path, binding)
+    assert (tmp_path / "owner.json").stat().st_mode & 0o077 == 0
+    for update in ({"account": "b" * 32}, {"profile": "b" * 24}):
+        with pytest.raises(Denied):
+            verify_binding(tmp_path, binding.model_copy(update=update), enroll=True)
+    verify_binding(tmp_path, binding)
+
+
+async def test_owner_change_blocks_listing_and_keeps_selection(tmp_path, monkeypatch):
+    from tg_scope.adapters.web_identity import Binding, verify_binding
+    from tg_scope.domain.models import Grant, Policy
+
+    binding = Binding(profile=LINK.key, account="a" * 32)
+    verify_binding(tmp_path, binding, enroll=True)
+    rights = LiveRights(LINK, tmp_path)
+    chat = Chat(key=rights.key(45), peer_id=45, title="Группа", kind="group")
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    with pytest.raises(Denied):
+        WebSource(stub_page(), LINK, rights)
+    source = WebSource(stub_page(), LINK, rights, binding=binding)
+    monkeypatch.setattr(
+        "tg_scope.adapters.web.identify",
+        AsyncMock(return_value=binding.model_copy(update={"account": "c" * 32})),
+    )
+    with pytest.raises(Denied):
+        await Reading(source, rights).run(ListChats())
+    assert not rights.enabled and not rights.load().grants
+    assert LiveRights(LINK, tmp_path).pending == {chat.key}
+
+
+def test_refresh_suspends_missing_grant_with_no_restart(tmp_path):
+    from tg_scope.domain.models import Grant, Policy
+
+    rights = LiveRights(LINK, tmp_path)
+    chat = Chat(key=rights.key(89), peer_id=89, title="Пример", kind="user")
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    saved = rights.read()
+    rights.restore([])
+    assert rights.pending == {chat.key}
+    assert rights.read() == saved and not rights.load().grants
+    rights.restore([chat])
+    assert set(rights.load().grants) == {chat.key}
+    assert not rights.pending and rights.read() == saved
+    stable = rights.load()
+    rights.restore([chat])
+    assert rights.load() == stable

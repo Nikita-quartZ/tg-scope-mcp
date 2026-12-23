@@ -3,6 +3,7 @@ const $ = (s) => document.querySelector(s)
 const token = location.hash.slice(1)
 history.replaceState(null, "", "/review.html")
 let timer,
+  frames = false,
   clientName,
   finished = false
 async function request(route, data = {}) {
@@ -37,6 +38,7 @@ async function decide(approve) {
   try {
     const result = await request("decide", { approve })
     if (result.approved) {
+      if (frames) return end("Передача кадров разрешена", "Только для этого фрагмента и запроса")
       if (clientName)
         end("Правило сохранено", "Перезапусти " + clientName + ", чтобы применить его")
       else end("Доступ изменён")
@@ -78,12 +80,33 @@ function showMode(data) {
   $("#consent").hidden = true
   $("#approve").textContent = "Сохранить в " + clientName
 }
+function identifyChat(data) {
+  $("#profile").textContent = data.profile
+  $("#chat").textContent = data.chat
+  const label = {
+    user: "Личный чат",
+    group: data.web ? "Группа или канал" : "Группа",
+    channel: "Канал",
+  }
+  $("#identity").hidden = false
+  $("#identity").textContent = label[data.kind] + " · Telegram ID " + data.peer_id
+}
+function showFrames(data) {
+  frames = true
+  identifyChat(data)
+  $("#question").textContent = "Передать ИИ кадры из видео?"
+  $("#approve").textContent = "Передать один раз"
+  $("#scope").textContent =
+    "Сообщение №" + data.message_id + " · до 60 секунд с отметки " + data.start_seconds + " с"
+  $("#effect").textContent =
+    "До четырёх кадров могут попасть к провайдеру модели. Личные данные и надписи на изображениях не скрываются"
+  $("#consent").textContent = "Если отклонить, ИИ получит только расшифровку и сведения о записи"
+}
 function showChat(data) {
   const grant = data.action === "grant"
   $("#question").textContent = grant ? "Разрешить ИИ читать чат?" : "Закрыть ИИ доступ к чату?"
   $("#approve").textContent = grant ? "Разрешить чтение" : "Закрыть доступ"
-  $("#profile").textContent = data.profile
-  $("#chat").textContent = data.chat
+  identifyChat(data)
   $("#scope").textContent = grant
     ? data.web
       ? "ИИ сможет читать загруженные сообщения, искать по ним и смотреть контекст до отзыва доступа. Telegram Web может отметить чат прочитанным"
@@ -95,6 +118,7 @@ function showChat(data) {
 async function show() {
   const data = await request("review")
   if (data.action === "configure") showMode(data)
+  else if (data.action === "frames") showFrames(data)
   else if (["grant", "revoke"].includes(data.action)) showChat(data)
   else throw Error()
   const deadline = performance.now() + data.seconds * 1000

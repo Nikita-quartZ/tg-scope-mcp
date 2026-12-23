@@ -226,3 +226,30 @@ async def test_mode_refused_when_session_ended_or_unavailable(tmp_path, policies
     with pytest.raises(Denied):
         await decision
     assert before == path.read_text()
+
+
+async def test_replaced_chat_is_never_approved_by_old_name(policies):
+    owner = Owner(Demo(), policies, False)
+    profiles = Profiles()
+    profiles.register(Profile("one", "Один", "", owner, Reading(owner.catalogue, policies)))
+    await owner.view()
+    chat = owner.chats["anna"]
+    owner.catalogue.dialogs = AsyncMock(
+        return_value=[chat.model_copy(update={"peer_id": 9201, "key": "renamed"})]
+    )
+    reviews = Reviews(profiles, cooldown=0)
+    reviews.open = AsyncMock()
+    assert await reviews.request(GRANT) == {"status": "not_approved"}
+    reviews.open.assert_not_called()
+    assert not policies.load().grants.get("renamed")
+
+
+async def test_browser_failure_does_not_print_secret(monkeypatch, capsys):
+    from tg_scope.interfaces.admin.http import panel
+
+    monkeypatch.setattr("tg_scope.interfaces.admin.http.webbrowser.open", lambda url: False)
+    async with asyncio.timeout(3):
+        await panel(None)
+    output = capsys.readouterr()
+    assert "Не удалось открыть панель" in output.out
+    assert "http://" not in output.out + output.err and "/#" not in output.out + output.err

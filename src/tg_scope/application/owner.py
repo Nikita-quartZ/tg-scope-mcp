@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from tg_scope.application.ports import Catalogue, Policies
+from tg_scope.application.ports import BoundAccount, Catalogue, DeferredSelection, Policies
 from tg_scope.application.reading import clean
 from tg_scope.application.replies import index_rows, parent_id, preview, supplement
 from tg_scope.domain.models import (
@@ -98,6 +98,11 @@ class Owner:
             self.catalogue, chat, request, lambda: self.chats.get(chat.key) == chat
         )
 
+    def deferred(self) -> set[str]:
+        if self.web and isinstance(self.policies, DeferredSelection):
+            return set(self.policies.pending)
+        return set()
+
     def snapshot(self) -> dict[str, Any]:
         policy = self.policies.load()
         # Недоступные диалоги тоже можно отозвать
@@ -105,7 +110,9 @@ class Owner:
         all_chats = self.chats | {
             k: g.chat for k, g in policy.grants.items() if k not in self.chats
         }
+        pending = sorted(self.deferred())
         return {
+            "deferred": pending,
             "demo": self.demo,
             "web": self.web,
             "revision": policy.revision,
@@ -119,10 +126,26 @@ class Owner:
                     "missing": k not in self.chats,
                 }
                 for k, c in all_chats.items()
+            ]
+            + [
+                {
+                    "key": k,
+                    "title": "Недоступный чат · " + k[-6:],
+                    "kind": "group",
+                    "activity": "",
+                    "avatar": "",
+                    "preview": "Выбор сохранён до загрузки чата",
+                    "unread": 0,
+                    "pinned": False,
+                    "missing": True,
+                    "deferred": True,
+                }
+                for k in pending
             ],
             "grants": {
                 k: "read" if g.rights == "read" else "legacy" for k, g in policy.grants.items()
-            },
+            }
+            | dict.fromkeys(pending, "read"),
             "legacy": {k: g.operations for k, g in policy.grants.items() if g.rights != "read"},
         }
 
@@ -134,7 +157,12 @@ class Owner:
             if current.revision != change.revision:
                 raise Conflict
             allowed: dict[str, Grant] = {}
+            deferred = self.deferred()
             for key, access in change.grants.items():
+                if key in deferred:
+                    if access != "read":
+                        raise Denied
+                    continue
                 old = current.grants.get(key)
                 chat = self.chats.get(key)
                 if old and chat and old.chat.peer_id != chat.peer_id:
@@ -151,11 +179,15 @@ class Owner:
                     raise Denied
                 start = None if self.web else await self.catalogue.latest(chat)
                 allowed[key] = Grant(chat=chat, rights="read", start_after=start)
+            if allowed and isinstance(self.catalogue, BoundAccount):
+                await self.catalogue.check_identity()
             if self.policies.load() != current:
                 raise Conflict
             if valid is not None and not valid():
                 raise Denied
-            self.policies.save(
-                Policy(account=current.account, revision=current.revision + 1, grants=allowed)
-            )
+            updated = Policy(account=current.account, revision=current.revision + 1, grants=allowed)
+            if self.web and isinstance(self.policies, DeferredSelection):
+                self.policies.save_selection(updated, deferred.intersection(change.grants))
+            else:
+                self.policies.save(updated)
             return self.snapshot()

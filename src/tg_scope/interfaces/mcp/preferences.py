@@ -1,6 +1,7 @@
 """Форма в самом Codex. У инструмента нет параметров, которые могла бы заполнить модель."""
 
 import asyncio
+import logging
 from typing import Any
 
 from mcp.server.fastmcp import Context
@@ -69,6 +70,6 @@ async def preferences(
             return {"status": "saved", "restart_codex": True, "changes": edits}
     except TimeoutError:
         return {"status": "not_approved"}
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Сбой настройки Codex (%s)", type(exc).__name__)
     return {"status": "unavailable"}

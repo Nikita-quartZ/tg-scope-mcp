@@ -18,6 +18,7 @@ def main() -> None:
     whisper = Model(
         str(model),
         n_threads=4,
+        context_params={"use_gpu": False} if sys.platform == "darwin" else None,
         print_progress=False,
         print_realtime=False,
         print_timestamps=False,

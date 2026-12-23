@@ -143,7 +143,7 @@ function identity(chat, target, large = false) {
   title.dir = "auto"
   title.title = chat.title
   if (!large && chat.kind !== "user") title.prepend(icon(chat.kind))
-  if (!large && state.grants[chat.key] && !isChanged(chat.key)) {
+  if (!large && !chat.deferred && state.grants[chat.key] && !isChanged(chat.key)) {
     const indicator = icon("eye")
     indicator.classList.add("canRead")
     title.prepend(indicator)
@@ -160,8 +160,14 @@ function identity(chat, target, large = false) {
     sub.classList.add("changed")
   }
   if (large) {
-    const status = isChanged(chat.key) ? "Не сохранено" : saved ? "Доступ открыт" : "Доступ закрыт"
-    const statusClass = isChanged(chat.key) ? "changed" : saved ? "granted" : ""
+    const status = isChanged(chat.key)
+      ? "Не сохранено"
+      : chat.deferred
+        ? "Чтение приостановлено"
+        : saved
+          ? "Доступ открыт"
+          : "Доступ закрыт"
+    const statusClass = isChanged(chat.key) ? "changed" : saved && !chat.deferred ? "granted" : ""
     sub.append(element("span", "sep", "·"), element("span", statusClass, status))
   }
   name.append(title, sub)
@@ -282,9 +288,11 @@ function readOption(chat) {
   const description = element(
     "span",
     "explain",
-    saved === "legacy"
-      ? accessText(key, saved)
-      : "ИИ видит переписку, может искать по ней, расшифровывать голосовые и разбирать видео",
+    chat.deferred
+      ? "Чтение приостановлено. Если оставить разрешение, оно снова заработает после загрузки чата"
+      : saved === "legacy"
+        ? accessText(key, saved)
+        : "ИИ видит переписку, может искать по ней, расшифровывать голосовые и разбирать видео",
   )
   description.id = "readDescription"
   words.append(element("b", "", "Разрешить ИИ читать этот чат"), description)
@@ -345,13 +353,14 @@ function render() {
     element(
       "p",
       "",
-      "Для передачи кадров ИИ потребуется подтверждение в клиенте. Текст на изображениях не скрывается",
+      "Передачу кадров ИИ нужно отдельно подтвердить в TG Scope. Текст на изображениях не скрывается",
     ),
   )
   panel.append(protection)
   const ops = state.legacy[key] || []
   if (
     !state.demo &&
+    !chat.missing &&
     (saved === "read" || ops.includes("history") || ops.includes("updates")) &&
     !dirtyCount()
   ) {
@@ -381,11 +390,53 @@ function preview(confirming = false, planned = Boolean(dirtyCount())) {
     const entry = element("div")
     entry.append(
       element("strong", "", chat.title),
-      element("p", "", accessText(chat.key, grants[chat.key])),
+      element(
+        "p",
+        "",
+        chat.deferred && grants[chat.key]
+          ? "Приостановлено до загрузки чата"
+          : accessText(chat.key, grants[chat.key]),
+      ),
     )
     content.append(entry)
   }
   if (!content.children.length) content.append(element("p", "", "Все чаты закрыты"))
+  if (!confirming) {
+    const suspended = state.deferred.filter((key) => grants[key]).length
+    if (suspended)
+      $("#subtitle").textContent =
+        (planned ? "После сохранения" : "Сейчас") +
+        " · доступно " +
+        (Object.keys(grants).length - suspended) +
+        " · приостановлено " +
+        suspended
+    const count = Object.keys(state.grants).length
+    if (count) {
+      const account = $("#profiles").selectedOptions[0]?.textContent || "Демо"
+      const revision = state.revision
+      const profile = activeProfile
+      const revoke = element("button", "revokeAll", "Закрыть все чаты профиля")
+      revoke.id = "revokeAll"
+      revoke.onclick = () => {
+        const warning = dirtyCount() ? " Несохранённые изменения будут отменены." : ""
+        if (
+          !confirm(
+            "Закрыть ИИ все чаты профиля «" +
+              account +
+              "»? Разрешений к отзыву " +
+              count +
+              ", включая приостановленные." +
+              warning,
+          )
+        )
+          return
+        if (profile !== activeProfile || revision !== state.revision || busy) return
+        $("#modal").close()
+        api("save", { revision, grants: {} })
+      }
+      content.prepend(revoke)
+    }
+  }
   $("#confirm").hidden = !confirming
   if (!$("#modal").open) $("#modal").showModal()
 }

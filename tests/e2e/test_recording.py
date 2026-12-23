@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 import sys
@@ -8,7 +9,6 @@ from unittest.mock import AsyncMock
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.types import ElicitResult
 from playwright.async_api import async_playwright, expect
 
 from tests.e2e.test_panel import WEB_PAGE, website
@@ -18,13 +18,14 @@ from tg_scope.adapters.web import URL, LiveRights, WebLink, WebSource
 from tg_scope.application.owner import Change, Owner
 from tg_scope.application.profiles import Profile
 from tg_scope.application.reading import Reading
+from tg_scope.application.review import Reviews
 from tg_scope.domain.models import Denied
 from tg_scope.transport.local import listen
 
 
 @pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Проверка в браузере")
 @pytest.mark.parametrize("kind", ["voice", "video"])
-async def test_media_browser_to_mcp(tmp_path, monkeypatch, kind):
+async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind):
     # Используем только вымышленные данные. Реальная модель подключается в отдельном локальном прогоне
     real = os.environ.get("TG_SCOPE_TEST_MEDIA")
     name = "voice.ogg" if kind == "voice" else "video.mp4"
@@ -74,7 +75,11 @@ async def test_media_browser_to_mcp(tmp_path, monkeypatch, kind):
         await tab.goto(URL)
         link = WebLink(key="c" * 24, label="Профиль")
         rights = LiveRights(link, tmp_path)
-        src = WebSource(tab, link, rights, scratch)
+        from tg_scope.adapters.web_identity import identify, verify_binding
+
+        binding = await identify(tab, link.key)
+        verify_binding(tmp_path, binding, enroll=True)
+        src = WebSource(tab, link, rights, scratch, binding=binding)
         owner = Owner(src, rights, False, web=True)
         reader = Reading(src, rights)
         accounts = Accounts(tmp_path)
@@ -88,35 +93,47 @@ async def test_media_browser_to_mcp(tmp_path, monkeypatch, kind):
                 args=["mcp", "--codex", "--socket", str(sock)],
                 env={"CODEX_HOME": str(tmp_path / "codex")},
             )
-            confirmations = []
+            reviews = Reviews(accounts.profiles, cooldown=0)
+            tabs = asyncio.Queue()
+            loop = asyncio.get_running_loop()
 
-            async def authorize(ctx, params):
-                confirmations.append(params)
-                return ElicitResult(action="accept", content={"share": True})
+            def open_tab(link):
+                loop.call_soon_threadsafe(tabs.put_nowait, link)
+                return True
+
+            monkeypatch.setattr("tg_scope.interfaces.admin.http.webbrowser.open", open_tab)
 
             async with (
-                listen(sock, accounts.profiles, os.getuid()),
+                listen(sock, accounts.profiles, os.getuid(), reviews=reviews),
                 stdio_client(params) as (a, b),
-                ClientSession(a, b, elicitation_callback=authorize) as session,
-                website(accounts) as url,
+                ClientSession(a, b) as session,
+                website(accounts, reviews=reviews) as url,
             ):
                 await session.initialize()
                 query = {"chat": key, "message_id": 110, "include_frames": kind == "video"}
                 assert (await session.call_tool("read_media", query)).structuredContent == {
                     "error": "access_denied"
                 }
-                assert not confirmations
+                assert tabs.empty()
                 await owner.change(Change(revision=0, grants={key: "read"}, confirmed=True))
                 history = (await session.call_tool("history", {"chat": key})).structuredContent
                 assert (
                     history["messages"][-1]["media_type"] == kind
                     and history["messages"][-1]["duration"] == 7
                 )
-                result = await session.call_tool("read_media", query)
-                assert not result.isError, result.structuredContent
-                assert len(confirmations) == (1 if kind == "video" else 0)
+                job = asyncio.create_task(session.call_tool("read_media", query))
                 if kind == "video":
-                    assert "Проект" in confirmations[0].message
+                    review = await browser.new_page()
+                    await review.goto(await asyncio.wait_for(tabs.get(), 40))
+                    await expect(review.locator("#chat")).to_have_text("Проект")
+                    await expect(review.locator("#identity")).to_contain_text("-42")
+                    await expect(review.locator("#scope")).to_contain_text("№110")
+                    await review.locator("#approve").click()
+                    await expect(review.locator("#question")).to_contain_text("разрешена")
+                    await review.close()
+                result = await job
+                assert not result.isError, result.structuredContent
+                assert tabs.empty()
                 assert "встреч" in result.structuredContent["transcript"].lower()
                 assert "frames" not in result.structuredContent
                 assert any(part.type == "image" for part in result.content) == (kind == "video")

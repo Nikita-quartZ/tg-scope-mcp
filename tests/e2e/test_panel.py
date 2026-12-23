@@ -176,7 +176,12 @@ async def test_refresh_button(tmp_path, monkeypatch):
 
 
 WEB_PAGE = """
-<section id="LeftColumn"><div class="chat-list">
+<section id="LeftColumn">
+ <button data-testid="main-menu-button" onclick="document.getElementById('settingsEntry').hidden=false">Меню</button>
+ <button hidden data-testid="main-menu-settings" id="settingsEntry" onclick="document.getElementById('settings').hidden=false">Настройки</button>
+ <div hidden class="settings-main-scroll" id="settings"><div class="ProfileInfo"><div class="Avatar" data-peer-id="12345">Я</div></div></div>
+ <script>document.addEventListener("keydown",e=>{if(e.key==="Escape"){document.getElementById("settings").hidden=document.getElementById("settingsEntry").hidden=true}})</script>
+ <div class="chat-list">
     <div class="Chat" data-testid="chat-item--42">
         <a class="ListItem-button" href="#-42"><div class="info-row"><span class="fullName">Проект</span></div></a>
         <span>Превью сообщения</span>
@@ -204,7 +209,7 @@ WEB_QR = '<div id="auth-qr-form"><div class="qr-inner shown"><div class="qr-cont
 
 
 @pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
-async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
+async def test_web_login_permissions_read_and_reconnect(media_workspace, tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
     from tg_scope.adapters.web import URL
@@ -220,7 +225,15 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
             assert visible or downloads.is_dir()
             ctx = await browser.new_context()
             paths.append((folder, visible))
-            body = WEB_QR if visible else WEB_PAGE
+            # Открытие диалога происходит при загрузке документа с нужным фрагментом
+            body = (
+                WEB_QR
+                if visible
+                else WEB_PAGE
+                + """<script>
+              if (location.hash !== "#-42") document.getElementById("MiddleColumn").remove()
+            </script>"""
+            )
             await ctx.route(
                 "**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=body)
             )
@@ -249,6 +262,12 @@ async def test_web_login_permissions_read_and_reconnect(tmp_path, monkeypatch):
         assert login_windows[0].is_closed()
         assert paths[0] == (paths[1][0], True) and not paths[1][1]
         assert not accounts.web.ready.exists()
+        # Telegram может оставить в виртуальном списке только нижнюю часть диалогов
+        context = next(iter(accounts.web.contexts.values()))
+        await context.pages[0].locator(".chat-list .Chat").first.evaluate("node=>node.remove()")
+        await page.locator("#reload").click()
+        await expect(page.locator("#reload")).to_be_enabled()
+        await expect(page.locator(".chat")).to_have_count(2)
         assert "Превью" not in await page.locator("#list").inner_text()
         await expect(page.locator("#webNotice")).to_be_visible()
         await expect(page.locator("#messages .bubble")).to_have_count(0)
@@ -706,8 +725,12 @@ async def test_web_late_messages_and_previews_stay_in_panel(tmp_path):
         )
         await page.goto(URL)
         link = WebLink(key="c" * 24, label="Профиль")
+        from tg_scope.adapters.web_identity import identify, verify_binding
+
         rights = LiveRights(link, tmp_path)
-        source = WebSource(page, link, rights)
+        binding = await identify(page, link.key)
+        verify_binding(tmp_path, binding, enroll=True)
+        source = WebSource(page, link, rights, binding=binding)
         owner = Owner(source, rights, False, web=True)
         view = await owner.view()
         first = view["chats"][0]
@@ -836,3 +859,52 @@ async def test_web_replies_never_treat_quoted_text_as_body():
         assert not rows[216].reply_to
         assert not await src.fetch(chat, Search(chat=chat.key, query="Закрытый"))
         await browser.close()
+
+
+@pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Запусти с BROWSER_TESTS=1")
+async def test_revoke_all_includes_invisible_chats(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from tg_scope.adapters.web import LiveRights, WebLink
+    from tg_scope.application.profiles import Profile
+    from tg_scope.application.reading import Reading
+    from tg_scope.domain.models import Chat, Grant, Policy
+
+    link = WebLink(key="c" * 24, label="Профиль")
+    rights = LiveRights(link, tmp_path)
+    chat = Chat(key=rights.key(15), title="Пример", kind="user", peer_id=15)
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    rights = LiveRights(link, tmp_path)
+    catalogue = Demo()
+    catalogue.dialogs = AsyncMock(return_value=[])
+    owner = Owner(catalogue, rights, False, web=True)
+    accounts = Accounts(tmp_path)
+    accounts.profiles.register(
+        Profile(link.key, link.label, "Telegram Web", owner, Reading(catalogue, rights))
+    )
+    async with website(accounts) as url, async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        page = await browser.new_page()
+        page.set_default_timeout(5000)
+        await page.goto(url)
+        await expect(page.locator(".chat")).to_contain_text("Недоступный чат")
+        await page.locator(".chat").click()
+        await expect(page.locator("#readDescription")).to_contain_text("приостановлено")
+        await expect(page.locator(".sample")).to_have_count(0)
+        await page.locator("#preview").click()
+        await expect(page.locator("#subtitle")).to_contain_text("приостановлено 1")
+        page.once("dialog", lambda d: d.dismiss())
+        await page.locator("#revokeAll").click()
+        assert rights.pending == {chat.key}
+        page.once("dialog", lambda d: d.accept())
+        await page.locator("#revokeAll").click()
+        await expect(page.locator("#notice")).to_contain_text("сохранены")
+        assert not rights.pending and not LiveRights(link, tmp_path).pending
+        await browser.close()
+    await accounts.close()

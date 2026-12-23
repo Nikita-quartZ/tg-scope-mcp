@@ -84,6 +84,7 @@ async def test_tools(path, policies):
 
 async def test_wrong_uid(path, policies):
     async with listen(path, Reading(Demo(), policies), os.getuid() + 1):
+        assert path.stat().st_mode & 0o777 == 0o660
         assert await call(path, ListChats()) == {"error": "unavailable"}
 
 
