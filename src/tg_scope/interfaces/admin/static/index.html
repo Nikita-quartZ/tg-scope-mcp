@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>TG Scope · Доступ к чатам</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="width bar">
+        <div class="logo">
+          <svg><use href="/icons.svg#logo" /></svg>TG Scope
+        </div>
+        <div class="right">
+          <span class="mode" id="mode">Подключение</span><span class="status"><i></i>Локально</span>
+        </div>
+      </div>
+    </header>
+    <main class="width">
+      <div class="heading">
+        <div>
+          <h1>Доступ к чатам</h1>
+          <p>Выбери, какие сообщения из Telegram сможет читать ИИ</p>
+        </div>
+        <div class="actions">
+          <button id="preview" disabled>
+            <svg><use href="/icons.svg#eye" /></svg>Что видит ИИ
+          </button>
+          <button id="save" class="blue" disabled>
+            <svg><use href="/icons.svg#check" /></svg><span>Сохранить</span>
+          </button>
+        </div>
+      </div>
+      <div id="notice" role="status" hidden></div>
+      <section class="workspace">
+        <aside aria-label="Список чатов">
+          <div class="filters">
+            <label class="search"
+              ><svg><use href="/icons.svg#search" /></svg
+              ><input type="search" id="filter" placeholder="Найти чат" aria-label="Найти чат"
+            /></label>
+            <div class="tabs">
+              <button id="all" aria-pressed="true">Все чаты <span></span></button>
+              <button id="allowed" aria-pressed="false">С доступом <span></span></button>
+            </div>
+          </div>
+          <div id="list"><p>Загружаем чаты…</p></div>
+        </aside>
+        <article id="details" aria-label="Права чата"></article>
+      </section>
+      <footer>
+        <span
+          ><svg><use href="/icons.svg#shield" /></svg>Только чтение. ИИ не может отправлять,
+          изменять или удалять сообщения</span
+        ><button id="reload">
+          <svg><use href="/icons.svg#refresh" /></svg>Обновить чаты
+        </button>
+      </footer>
+    </main>
+    <dialog id="modal" aria-labelledby="title">
+      <div class="row">
+        <h2 id="title"></h2>
+        <button id="close" aria-label="Закрыть">
+          <svg><use href="/icons.svg#close" /></svg>
+        </button>
+      </div>
+      <p id="subtitle"></p>
+      <div id="content"></div>
+      <button id="confirm" class="blue" hidden>Подтвердить и сохранить</button>
+    </dialog>
+  </body>
+</html>

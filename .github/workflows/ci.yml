@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            python: '3.12'
+          - os: ubuntu-latest
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.11.16'
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --extra broker
+      - run: .venv/bin/ruff check src tests
+      - run: .venv/bin/ruff format --check src tests
+      - run: .venv/bin/mypy src
+      - run: .venv/bin/pytest -q --ignore=tests/e2e/test_panel.py
+      - if: runner.os == 'Linux'
+        run: |
+          .venv/bin/playwright install --with-deps chromium --only-shell
+          BROWSER_TESTS=1 .venv/bin/pytest -q tests/e2e/test_panel.py
+      - run: uv build --wheel

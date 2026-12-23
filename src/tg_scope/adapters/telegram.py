@@ -1,0 +1,199 @@
+"""Навигация только по сохранённым парам peer и access_hash."""
+
+import getpass
+import secrets
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC
+from pathlib import Path
+from typing import Any
+from uuid import NAMESPACE_OID, uuid5
+
+from telethon import TelegramClient, errors, types, utils
+from telethon.sessions import StringSession
+
+from tg_scope.adapters.vault import Account, Vault
+from tg_scope.domain.models import (
+    Busy,
+    Chat,
+    Context,
+    Denied,
+    Message,
+    Read,
+    Search,
+    Updates,
+)
+
+
+def client_for(account: Account) -> TelegramClient:
+    return TelegramClient(
+        StringSession(account.session),
+        account.api_id,
+        account.api_hash,
+        device_model="TG Scope",
+        receive_updates=False,
+        flood_sleep_threshold=0,
+        request_retries=1,
+        connection_retries=2,
+    )
+
+
+async def login(folder: Path) -> None:
+    path = folder / "account.vault"
+    if path.exists() or not sys.stdin.isatty():
+        raise Denied
+    print("Создай отдельный пароль для локального хранилища, минимум 12 символов")
+    password = getpass.getpass("Новый пароль TG Scope › ")
+    if len(password) < 12 or password != getpass.getpass("Повтори пароль › "):
+        sys.exit("Пароли не совпадают или короче 12 символов")
+    print("Вход только в локальном терминале. Ключи приложения выдаёт my.telegram.org/apps")
+    fields = Account(
+        api_id=int(getpass.getpass("API ID › ")),
+        api_hash=getpass.getpass("API hash › ").strip(),
+        session="",
+        owner=0,
+        namespace=secrets.token_hex(6),
+    )
+    client = client_for(fields)
+    try:
+        await client.start(
+            phone=lambda: getpass.getpass("Телефон › "),
+            code_callback=lambda: getpass.getpass("Код Telegram › "),
+            password=lambda: getpass.getpass("Пароль 2FA › "),
+        )
+        me = await client.get_me()
+        if not me or me.bot:
+            raise Denied
+        Vault.create(
+            path,
+            password,
+            fields.model_copy(update={"session": client.session.save(), "owner": me.id}),
+        )
+        print("Готово. Все чаты закрыты")
+    finally:
+        await client.disconnect()
+
+
+def peer(chat: Chat) -> Any:
+    ident, cls = utils.resolve_id(chat.peer_id)
+    if cls == types.PeerChannel:
+        return types.InputPeerChannel(ident, chat.access_hash)
+    if cls == types.PeerChat:
+        return types.InputPeerChat(ident)
+    if cls == types.PeerUser and ident != 777000:
+        return types.InputPeerUser(ident, chat.access_hash)
+    raise Denied
+
+
+def message(row: Any, chat: Chat) -> Message:
+    if row.chat_id != chat.peer_id:
+        raise Denied
+    sender = row.sender
+    name = " ".join(
+        str(v)
+        for v in (getattr(sender, "first_name", None), getattr(sender, "last_name", None))
+        if v
+    )
+    name = name or getattr(sender, "title", None) or "Без имени"
+    reply = getattr(row, "reply_to", None)
+    external = getattr(reply, "reply_to_peer_id", None)
+    text = row.message or ""
+    return Message(
+        peer_id=chat.peer_id,
+        id=row.id,
+        sender=name,
+        mine=bool(row.out),
+        date=row.date.astimezone(UTC).isoformat(),
+        text=text,
+        reply_to=None if external else getattr(reply, "reply_to_msg_id", None),
+        attachment=bool(row.media),
+    )
+
+
+class Telegram:
+    def __init__(self, client: TelegramClient, account: Account) -> None:
+        self.client = client
+        self.account = account
+
+    async def dialogs(self) -> list[Chat]:
+        # Только панель владельца. Служба чтения этот метод не вызывает
+        items = []
+        async for dialog in self.client.iter_dialogs(ignore_migrated=True):
+            if dialog.id == 777000 or getattr(dialog.entity, "deleted", False):
+                continue
+            items.append(
+                Chat(
+                    key=uuid5(NAMESPACE_OID, f"{self.account.namespace}_{dialog.id}").hex,
+                    title=dialog.name or "Без названия",
+                    peer_id=dialog.id,
+                    kind="user" if dialog.is_user else "group" if dialog.is_group else "channel",
+                    access_hash=getattr(dialog.entity, "access_hash", 0) or 0,
+                )
+            )
+        return items
+
+    async def latest(self, chat: Chat) -> int:
+        recent = await self.client.get_messages(peer(chat), limit=1)
+        if recent and recent[0].chat_id != chat.peer_id:
+            raise Denied
+        return recent[0].id if recent else 0
+
+    async def fetch(self, chat: Chat, request: Read) -> list[Message]:
+        entity = peer(chat)
+        try:
+            if isinstance(request, Context):
+                # Запрашиваем обе стороны отдельно, даже когда в нумерации есть пропуски
+                old = await self.client.get_messages(
+                    entity, max_id=request.message_id + 1, limit=request.radius + 1
+                )
+                new = await self.client.get_messages(
+                    entity, min_id=request.message_id, limit=request.radius, reverse=True
+                )
+                rows = [*old, *new]
+            elif isinstance(request, Updates):
+                rows = await self.client.get_messages(
+                    entity, min_id=request.after_id, limit=request.limit, reverse=True
+                )
+            else:
+                rows = await self.client.get_messages(
+                    entity,
+                    offset_id=request.before_id or 0,
+                    limit=request.limit,
+                    search=request.query if isinstance(request, Search) else None,
+                )
+        except errors.FloodWaitError:
+            raise Busy from None
+        result = []
+        for row in rows:
+            if row.chat_id != chat.peer_id:
+                raise Denied
+            if getattr(row, "ttl_period", None) or getattr(row, "noforwards", False):
+                # Сохраняем курсор, не выдавая содержимое защищённого сообщения
+                result.append(
+                    Message(
+                        peer_id=chat.peer_id,
+                        id=row.id,
+                        sender="",
+                        mine=False,
+                        date="",
+                        text="",
+                        truncated=True,
+                    )
+                )
+            else:
+                result.append(message(row, chat))
+        return result
+
+
+@asynccontextmanager
+async def connected(account: Account) -> AsyncIterator[Telegram]:
+    client = client_for(account)
+    try:
+        await client.connect()
+        me = await client.get_me()
+        if not me or me.bot or me.id != account.owner:
+            raise Denied
+        yield Telegram(client, account)
+    finally:
+        await client.disconnect()

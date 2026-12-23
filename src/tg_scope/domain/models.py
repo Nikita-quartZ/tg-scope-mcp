@@ -1,0 +1,115 @@
+"""Контракт чтения. Здесь нет зависимостей от Telegram, MCP или панели."""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+
+type Right = Literal["history", "search", "context", "updates"]
+type Key = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,48}$")]
+type Position = Annotated[int, Field(ge=0, le=2**31 - 1)]
+type Positive = Annotated[int, Field(gt=0, le=2**31 - 1)]
+type Count = Annotated[int, Field(ge=1, le=25)]
+type Term = Annotated[str, Field(min_length=1, max_length=128, pattern=r"\S")]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+
+class ListChats(Model):
+    op: Literal["list_chats"] = "list_chats"
+
+
+class Page(Model):
+    chat: Key
+    limit: Count = 15
+    before_id: Positive | None = None
+
+
+class History(Page):
+    op: Literal["history"] = "history"
+
+
+class Search(Page):
+    op: Literal["search"] = "search"
+    query: Term
+
+
+class Context(Model):
+    op: Literal["context"] = "context"
+    chat: Key
+    message_id: Positive
+    radius: Annotated[int, Field(ge=1, le=10)] = 4
+
+
+class Updates(Model):
+    op: Literal["updates"] = "updates"
+    chat: Key
+    after_id: Position = 0
+    limit: Count = 15
+
+
+type Read = History | Search | Context | Updates
+type Request = ListChats | Read
+type WireRequest = Annotated[Request, Field(discriminator="op")]
+REQUEST: TypeAdapter[Request] = TypeAdapter(WireRequest)  # type: ignore[arg-type]
+
+
+class Chat(Model):
+    key: Key
+    title: str
+    kind: Literal["user", "group", "channel"]
+    peer_id: int
+    access_hash: int = 0
+
+
+class Grant(Model):
+    chat: Chat
+    rights: list[Right] = Field(min_length=1, max_length=4)
+    start_after: Position | None = None
+
+    @model_validator(mode="after")
+    def validate_grant(self) -> "Grant":
+        if (self.start_after is not None) != ("updates" in self.rights):
+            raise ValueError("Нужна граница новых сообщений")
+        if len(set(self.rights)) != len(self.rights) or self.chat.peer_id == 777000:
+            raise ValueError("Некорректные права")
+        return self
+
+
+class Policy(Model):
+    account: int
+    revision: int = 0
+    grants: dict[Key, Grant] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def unique_peers(self) -> "Policy":
+        if any(key != g.chat.key for key, g in self.grants.items()):
+            raise ValueError("Неверный ключ")
+        if len({g.chat.peer_id for g in self.grants.values()}) != len(self.grants):
+            raise ValueError("Повтор чата")
+        return self
+
+
+class Message(Model):
+    peer_id: int
+    id: Positive
+    date: str
+    sender: str
+    mine: bool
+    text: str
+    reply_to: Positive | None = None
+    attachment: bool = False
+    truncated: bool = False
+
+
+class Denied(Exception):
+    """Клиенту не сообщаем, существует ли скрытый чат."""
+
+
+class Conflict(Exception):
+    """Настройки изменены другим владельцем панели."""
+
+
+class Busy(Exception):
+    """Источник временно ограничил запросы."""
