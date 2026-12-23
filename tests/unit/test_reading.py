@@ -7,12 +7,12 @@ from pydantic import ValidationError
 from tg_scope.adapters.demo import Demo
 from tg_scope.application.reading import Reading
 from tg_scope.domain.models import (
-    REQUEST,
     Context,
     Denied,
     History,
     ListChats,
     Message,
+    Packet,
     Policy,
     Search,
     Updates,
@@ -37,7 +37,7 @@ from tg_scope.domain.models import (
 )
 def test_strict_contract(payload):
     with pytest.raises(ValidationError):
-        REQUEST.validate_json(json.dumps(payload))
+        Packet.model_validate_json(json.dumps(payload))
 
 
 @pytest.mark.parametrize(

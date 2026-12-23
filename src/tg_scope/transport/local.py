@@ -16,7 +16,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from tg_scope.application.reading import Reading
-from tg_scope.domain.models import REQUEST, Busy, Denied, Request
+from tg_scope.domain.models import Busy, Denied, Packet, Request
 
 
 def peer_uid(fd: int) -> int:
@@ -64,7 +64,7 @@ async def listen(path: Path, reading: Reading, uid: int) -> AsyncIterator[None]:
                 raw = await reader.readline()
                 if not raw:
                     return
-                request = REQUEST.validate_json(raw)
+                request = Packet.model_validate_json(raw).root
             async with asyncio.timeout(25), gate:
                 output = await reading.run(request)
         except (Denied, ValidationError, ValueError):

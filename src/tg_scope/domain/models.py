@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 type Right = Literal["history", "search", "context", "updates"]
 type Key = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,48}$")]
@@ -52,7 +52,10 @@ class Updates(Model):
 type Read = History | Search | Context | Updates
 type Request = ListChats | Read
 type WireRequest = Annotated[Request, Field(discriminator="op")]
-REQUEST: TypeAdapter[Request] = TypeAdapter(WireRequest)  # type: ignore[arg-type]
+
+
+class Packet(RootModel[WireRequest]):
+    """Входной пакет с обязательным указанием операции."""
 
 
 class Chat(Model):
