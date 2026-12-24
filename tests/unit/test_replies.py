@@ -146,6 +146,7 @@ async def test_revoked_during_lookup_and_legacy_denied(policies):
 
 async def test_telethon_exact_parents_and_cross_chat(policies):
     client = AsyncMock()
+    client.get_entity.return_value = SimpleNamespace(noforwards=False)
     source = Telegram(client, Account(api_id=1, api_hash="", session="", owner=1, namespace="test"))
 
     def raw(mid, reply=None, peer=None):
@@ -194,6 +195,7 @@ async def test_batched_reply_previews_without_crossing_updates_boundary(policies
 
 async def test_older_ancestor_gets_a_fresh_request_on_continuation(policies):
     client = AsyncMock()
+    client.get_entity.return_value = SimpleNamespace(noforwards=False)
     source = Telegram(client, Account(api_id=1, api_hash="", session="", owner=1, namespace="test"))
 
     def message(mid, prev):

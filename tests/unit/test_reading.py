@@ -128,3 +128,17 @@ async def test_revocation_during_read(policies):
     fake.fetch.side_effect = revoke
     with pytest.raises(Denied):
         await Reading(fake, policies).run(History(chat="product"))
+
+
+async def test_search_fills_page_without_leaking_hidden_cursor(policies):
+    fake = AsyncMock()
+    fake.by_ids = AsyncMock(return_value=[])
+    rows = [
+        Message(peer_id=-11, id=i, date="", sender="", mine=False, text=text)
+        for i, text in [(7, "Демо"), (6, "Демо password=private"), (5, "Демо"), (4, "Демо")]
+    ]
+    fake.fetch.side_effect = [rows[:2], rows[2:]]
+    page = await Reading(fake, policies).run(Search(chat="product", query="Демо", limit=2))
+    assert [m["id"] for m in page["messages"]] == [7, 5]
+    assert page["next_before_id"] == 5 and "private" not in str(page)
+    assert fake.fetch.await_args_list[-1].args[1].before_id == 6

@@ -7,12 +7,13 @@ from telethon import errors, types
 
 from tg_scope.adapters.telegram import Telegram, peer
 from tg_scope.adapters.vault import Account
-from tg_scope.domain.models import Busy, Chat, Context, Denied, History, Search, Updates
+from tg_scope.domain.models import Busy, Chat, Context, Denied, History, Message, Search, Updates
 
 
 @pytest.fixture
 def telegram():
     client = AsyncMock()
+    client.get_entity.return_value = SimpleNamespace(noforwards=False)
     client.get_messages.return_value = []
     return Telegram(client, Account(api_id=1, api_hash="", session="", owner=1, namespace="test"))
 
@@ -88,3 +89,59 @@ async def test_dialog_keys_are_stable_and_per_account(telegram):
     assert len(first) == 1 and first[0].peer_id == 1234
     other = Telegram(telegram.client, telegram.account.model_copy(update={"namespace": "other"}))
     assert first[0].key != (await other.dialogs())[0].key
+
+
+async def test_telegram_cache_rechecks_current_account(telegram, policies):
+    from tg_scope.application.reading import Reading
+
+    telegram.fetch = AsyncMock(
+        return_value=[
+            Message(peer_id=-11, id=i, sender="", text="Тест", mine=False, date="")
+            for i in range(1, 51)
+        ]
+    )
+    reader = Reading(telegram, policies)
+    query = History(chat="product", limit=50)
+    await reader.run(query)
+    telegram.client.get_me.return_value = SimpleNamespace(bot=False, id=2)
+    with pytest.raises(Denied):
+        await reader.run(query)
+    telegram.fetch.assert_awaited_once()
+
+
+async def test_protected_chat_suspends_cached_history(telegram, policies):
+    from tg_scope.application.reading import Reading
+
+    telegram.client.get_me.return_value = SimpleNamespace(id=1, bot=False)
+    telegram.fetch = AsyncMock(
+        return_value=[
+            Message(peer_id=-11, id=i, sender="", text="Тест", mine=False, date="")
+            for i in range(1, 51)
+        ]
+    )
+    reader = Reading(telegram, policies)
+    query = History(chat="product", limit=50)
+    await reader.run(query)
+    telegram.client.get_entity.return_value = SimpleNamespace(noforwards=True)
+    with pytest.raises(Denied):
+        await reader.run(query)
+    telegram.fetch.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"entities": [types.MessageEntitySpoiler(0, 4)]},
+        {"chat": SimpleNamespace(noforwards=True)},
+        {"media": SimpleNamespace(spoiler=True)},
+    ],
+)
+async def test_spoilers_hidden_from_history_and_parent_lookup(telegram, policies, attrs):
+    chat = policies.load().grants["product"].chat
+    msg = SimpleNamespace(id=34, chat_id=chat.peer_id, message="Скрытое", **attrs)
+    telegram.client.get_messages.return_value = [msg]
+    for part in [
+        await telegram.fetch(chat, History(chat=chat.key)),
+        await telegram.by_ids(chat, [34]),
+    ]:
+        assert len(part) == 1 and part[0].truncated and not part[0].text

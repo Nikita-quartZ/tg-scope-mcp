@@ -251,3 +251,39 @@ async def test_native_form_missing_fails_closed(tmp_path):
             "status": "form_unavailable"
         }
         assert file.read_text() == before
+
+
+async def test_history_500_through_mcp(path, policies):
+    from tg_scope.domain.models import Message
+
+    source = AsyncMock()
+    source.fetch.return_value = [
+        Message(peer_id=-11, id=i, text="Данные", sender="Автор", date="", mine=False)
+        for i in range(1, 601)
+    ]
+    async with listen(path, Reading(source, policies), os.getuid()):
+        params = StdioServerParameters(
+            command=str(Path(sys.executable).with_name("tg-scope")),
+            args=["mcp", "--socket", str(path), "--codex"],
+        )
+        async with (
+            stdio_client(params) as (incoming, outgoing),
+            ClientSession(incoming, outgoing) as session,
+        ):
+            await session.initialize()
+            schema = next(
+                t.inputSchema for t in (await session.list_tools()).tools if t.name == "history"
+            )
+            assert schema["properties"]["limit"]["$ref"] == "#/$defs/HistoryCount"
+            assert schema["$defs"]["HistoryCount"]["maximum"] == 500
+            args = {"chat": "product", "limit": 500}
+            for refresh, cached in [(False, False), (False, True), (True, False)]:
+                data = (
+                    await session.call_tool("history", {**args, "refresh": refresh})
+                ).structuredContent
+                assert data["cached"] is cached and data["next_before_id"] == 101
+                assert [m["id"] for m in data["messages"]] == list(range(600, 100, -1))
+            assert source.fetch.await_count == 2
+            policies.save(Policy(account=0, revision=1))
+            denied = await session.call_tool("history", args)
+            assert denied.structuredContent == {"error": "access_denied"}

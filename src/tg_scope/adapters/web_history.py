@@ -9,6 +9,7 @@ from typing import Any
 from playwright.async_api import Page
 
 from tg_scope.adapters.web_dates import sent_at
+from tg_scope.application.privacy import sensitive
 from tg_scope.domain.models import Chat, Context, Denied, History, Read, Search
 
 EXTRACT = "(" + Path(__file__).with_name("web_messages.js").read_text(encoding="utf-8") + ")"
@@ -21,11 +22,71 @@ SCROLL = """({peer,proof,reset})=>{
 }"""
 
 
+POSITION = """({peer, proof, anchor, jump})=>{
+    const lists = [...document.querySelectorAll('#MiddleColumn .MessageList')].filter(n=>n.getClientRects().length)
+    const peers = document.querySelectorAll(proof)
+    if(location.href!=='https://web.telegram.org/a/#'+peer || peers.length!==1 || !peers[0].getClientRects().length || lists.length!==1)return null
+    const list=lists[0]
+    const ids=[...list.querySelectorAll('.Message[data-message-id]')].map(n=>Number(n.dataset.messageId)).filter(Number.isSafeInteger)
+    const newest = Math.max(0, ...ids)
+    if(anchor && newest>=anchor)return 'ready'
+    const gap=list.scrollHeight-list.clientHeight-list.scrollTop
+    const controls=[...document.querySelectorAll('#MiddleColumn button.Button:has(> i.icon-arrow-down)')].filter(
+        n=>!n.closest('.MessageList,.Composer,.MiddleHeader,form,a') &&
+        n.getAttribute('aria-label')===n.title && ['Go to bottom','Вниз','Перейти вниз','К последним сообщениям'].includes(n.title) &&
+        n.getClientRects().length && !n.disabled && getComputedStyle(n).pointerEvents!=='none'
+    )
+    if(controls.length>1)return null
+    if(controls.length===1){
+        if(jump)return 'jump'
+        return 'moved'
+    }
+    if(gap<=2)return String(newest)
+    list.scrollTop=list.scrollHeight
+    return 'moved'
+}"""
+
+
+async def position_window(page: Page, request: Read, args: dict[str, str]) -> None:
+    # Вкладка Telegram восстанавливает место прокрутки даже после полной навигации.
+    # На продолжении можно остаться в окне, которое уже доходит до нужного номера
+    anchor = (
+        request.message_id if isinstance(request, Context) else getattr(request, "before_id", None)
+    )
+    previous = None
+    stable = 0
+    for step in range(36):
+        state = await page.evaluate(
+            POSITION, {**args, "anchor": anchor, "jump": step in (0, 10, 22)}
+        )
+        if state is None:
+            raise Denied
+        if state == "jump":
+            await page.locator(
+                "#MiddleColumn button.Button:visible:has(> i.icon-arrow-down)"
+                ":not(.MessageList *,.Composer *,.MiddleHeader *,form *,a *)"
+                ":is([aria-label='Go to bottom'],[aria-label='Вниз'],[aria-label='Перейти вниз'],[aria-label='К последним сообщениям'])"
+            ).click(timeout=1800)
+            state = "moved"
+        if state == "ready" or (step == 0 and state != "moved"):
+            return
+        stable = stable + 1 if state != "moved" and state == previous else 0
+        if stable >= 3:
+            return
+        previous = state
+        await asyncio.sleep(0.25)
+    raise TimeoutError("history_position")
+
+
 def missing_target(ids: Collection[int], request: Read) -> bool:
     if isinstance(request, Context):
         return request.message_id not in ids
-    if isinstance(request, History) and request.before_id is not None and request.before_id > 1:
-        return not ids or min(ids) >= request.before_id
+    if isinstance(request, History) and request.before_id != 1:
+        if request.before_id and (not ids or min(ids) >= request.before_id):
+            return True
+        if request.bulk and 1 not in ids:
+            # Telegram может надолго оставить на экране только стартовые 20 строк
+            return sum(request.before_id is None or i < request.before_id for i in ids) <= 25
     return False
 
 
@@ -56,8 +117,17 @@ def need_older(rows: dict[int, dict[str, Any]], request: Read) -> bool:
             request.message_id <= max(rows)
             and sum(key < request.message_id for key in rows) < request.radius
         )
-    if isinstance(request, Search) and request.before_id:
-        return min(rows) >= request.before_id
+    if isinstance(request, Search):
+        query = request.query.casefold()
+        return (
+            sum(
+                (request.before_id is None or ident < request.before_id)
+                and query in item["text"].casefold()
+                and not sensitive(item["text"])
+                for ident, item in rows.items()
+            )
+            < request.limit
+        )
     return False
 
 
@@ -65,15 +135,17 @@ async def collect_window(
     page: Page, chat: Chat, request: Read, proof: str, selector: str
 ) -> list[dict[str, Any]]:
     args = {"peer": str(chat.peer_id), "selector": selector, "proof": proof}
+    await position_window(page, request, args)
     gathered: dict[int, dict[str, Any]] = {}
-    deadline = monotonic() + 8
+    bulk = isinstance(request, History) and request.bulk
+    deadline = monotonic() + (18 if bulk else 8)
     stalled = 0
     waiting_since: float | None = None
     target_seen: float | None = None
     original = page.viewport_size
     resized = False
     try:
-        for _ in range(18):
+        for _ in range(50 if bulk else 18):
             snapshot = await page.evaluate(EXTRACT, args)
             if snapshot is None:
                 raise Denied
@@ -84,7 +156,7 @@ async def collect_window(
                 )
                 gathered[item["id"]] = item
             now = monotonic()
-            if now >= deadline or len(gathered) >= 500:
+            if now >= deadline or len(gathered) >= (2000 if bulk else 500):
                 break
             trigger = snapshot["trigger"]
             parent = missing_parent(gathered, request)
@@ -98,7 +170,11 @@ async def collect_window(
                 # Стабильный кеш не означает, что Telegram уже показал нужную страницу.
                 # В том числе ждём, если номер пропущен внутри окна или новее его конца
                 settling = target_seen is not None and now - target_seen < 1
-                partial = isinstance(request, History) and request.before_id is not None and older
+                partial = (
+                    isinstance(request, History)
+                    and (bulk or request.before_id is not None)
+                    and older
+                )
                 # При смене диалога Telegram иногда несколько секунд показывает
                 # лишь последнюю строку без маркера загрузки и без прокрутки
                 initial = len(gathered) <= 1 and (
@@ -116,7 +192,7 @@ async def collect_window(
             stalled = stalled + 1 if waiting_since is None and len(gathered) == previous else 0
             waiting_since = None
             # Сеть может ответить уже после второго срабатывания верхнего маркера
-            stall_limit = (8 if trigger else 4) + (4 if missing else 0)
+            stall_limit = (8 if trigger else 4) + (6 if bulk else 4 if missing else 0)
             if stalled >= stall_limit:
                 break
             if trigger and stalled in (2, 5):

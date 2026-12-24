@@ -8,6 +8,7 @@ type Right = Literal["history", "search", "context", "updates"]
 type Key = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,48}$")]
 type Position = Annotated[int, Field(ge=0, le=2**31 - 1)]
 type Positive = Annotated[int, Field(gt=0, le=2**31 - 1)]
+type HistoryCount = Annotated[int, Field(ge=1, le=500)]
 type Count = Annotated[int, Field(ge=1, le=25)]
 type Term = Annotated[str, Field(min_length=1, max_length=128, pattern=r"\S")]
 
@@ -28,6 +29,12 @@ class Page(Model):
 
 class History(Page):
     op: Literal["history"] = "history"
+    limit: HistoryCount = 15
+    refresh: bool = False
+
+    @property
+    def bulk(self) -> bool:
+        return self.limit > 25
 
 
 class Search(Page):

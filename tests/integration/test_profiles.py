@@ -271,3 +271,24 @@ async def test_revoked_first_profile_while_listing_second(tmp_path, fake_telegra
     with pytest.raises(Denied):
         await auth.profiles.run(ListChats())
     await auth.close()
+
+
+async def test_collision_while_reading_history(tmp_path, fake_telegram):
+    auth = Accounts(tmp_path)
+    try:
+        first = await sign_in(auth, FIRST)
+        second = await sign_in(auth, SECOND)
+        await first.owner.view()
+        grant = Change(revision=0, grants={first.key: "read"}, confirmed=True)
+        await first.owner.change(grant)
+
+        async def change(action, **kwargs):
+            second.owner.chats = first.owner.chats
+            await second.owner.change(grant)
+            return {"messages": [{"id": 1}]}
+
+        first.reading.run = change
+        with pytest.raises(Denied):
+            await auth.profiles.run(History(chat=first.key, limit=100))
+    finally:
+        await auth.close()

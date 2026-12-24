@@ -493,3 +493,50 @@ async def test_web_window_retry_respects_identity_and_policy(event, tmp_path, mo
             await reader.run(request)
     assert source._messages.await_count == (2 if event in {"mismatch", "timeout"} else 1)
     assert rights.enabled == (event != "mismatch")
+
+
+def test_selection_changed_externally_blocks_old_grants(tmp_path):
+    from tg_scope.domain.models import Grant, Policy
+
+    rights = LiveRights(LINK, tmp_path)
+    chat = Chat(key=rights.key(17), peer_id=17, title="Тест", kind="user")
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    another = LiveRights(LINK, tmp_path)
+    another.save(Policy(account=rights.policy.account, revision=2))
+    with pytest.raises(Denied):
+        rights.load()
+
+
+@pytest.mark.parametrize("recording", [False, True])
+async def test_revoke_while_waiting_for_browser(recording):
+    from tg_scope.domain.models import Grant, Policy
+
+    rights = LiveRights(LINK)
+    chat = Chat(key=rights.key(99), peer_id=99, title="Тест", kind="user")
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    source = WebSource(stub_page(), LINK, rights)
+    source._messages = AsyncMock(return_value=[])
+    async with source.lock:
+        operation = (
+            source.recording(chat, 45)
+            if recording
+            else source.fetch(chat, History(chat=chat.key, limit=500))
+        )
+        queued = asyncio.create_task(operation)
+        await asyncio.sleep(0)
+        rights.save(Policy(account=rights.policy.account, revision=2))
+    with pytest.raises(Denied):
+        await queued
+    source._messages.assert_not_awaited()

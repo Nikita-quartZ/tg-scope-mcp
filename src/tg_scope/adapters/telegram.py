@@ -155,6 +155,22 @@ class Telegram:
         self.account = account
         self.cards: dict[str, Card] = {}
 
+    async def check_identity(self) -> None:
+        try:
+            me = await self.client.get_me()
+        except errors.FloodWaitError:
+            raise Busy from None
+        if not me or me.bot or me.id != self.account.owner:
+            raise Denied
+
+    async def check_chat(self, chat: Chat) -> None:
+        try:
+            entity = await self.client.get_entity(peer(chat))
+        except errors.FloodWaitError:
+            raise Busy from None
+        if entity is None or getattr(entity, "noforwards", False):
+            raise Denied
+
     async def dialogs(self) -> list[Chat]:
         # Только панель владельца. Служба чтения этот метод не вызывает
         items = []
@@ -293,6 +309,13 @@ class Telegram:
             if (
                 getattr(row, "ttl_period", None)
                 or getattr(row, "noforwards", False)
+                or getattr(getattr(row, "chat", None), "noforwards", False)
+                or getattr(row, "spoiler", False)
+                or getattr(getattr(row, "media", None), "spoiler", False)
+                or any(
+                    isinstance(e, types.MessageEntitySpoiler)
+                    for e in getattr(row, "entities", None) or []
+                )
                 or getattr(getattr(row, "media", None), "ttl_seconds", None)
             ):
                 # Сохраняем курсор, не выдавая содержимое защищённого сообщения

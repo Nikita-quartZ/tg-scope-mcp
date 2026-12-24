@@ -11,6 +11,11 @@ class BoundAccount(Protocol):
     async def check_identity(self) -> None: ...
 
 
+@runtime_checkable
+class ChatProtection(Protocol):
+    async def check_chat(self, chat: Chat) -> None: ...
+
+
 class HistoryWindow(list[Message]):
     """Ограниченная выборка. Короткая страница не доказывает, что история закончилась."""
 

@@ -110,6 +110,8 @@ class LiveRights:
             self.pending = selected.difference(active)
 
     def load(self) -> Policy:
+        if self.enabled and self.path is not None and self.read() != self.saved:
+            raise Denied
         return self.policy if self.enabled else Policy(account=self.policy.account)
 
     def save(self, policy: Policy) -> None:
@@ -419,12 +421,15 @@ class WebSource:
         raise Denied
 
     async def fetch(self, chat: Chat, request: Read) -> list[Message]:
+        policy = self.rights.load()
         async with self.lock:
-            policy = self.rights.load()
+            if self.rights.load() != policy:
+                raise Denied
             try:
                 rows = await self._messages(chat, request)
                 if not missing_target({row.id for row in rows}, request):
                     return rows
+                self.reset_needed = True
             except (BrowserError, TimeoutError):
                 if self.binding is None:
                     raise
@@ -436,7 +441,10 @@ class WebSource:
             return await self._messages(chat, request)
 
     async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        policy = self.rights.load()
         async with self.lock:
+            if self.rights.load() != policy:
+                raise Denied
             rows = await self._messages(
                 chat, Context(chat=chat.key, message_id=message_id, radius=1)
             )
@@ -458,12 +466,13 @@ class WebSource:
                     f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]:visible'
                 )
                 if (
-                    page.url != f"{URL}#{chat.peer_id}"
+                    self.rights.load() != policy
+                    or page.url != f"{URL}#{chat.peer_id}"
                     or await proof.count() != 1
                     or await row.count() != 1
                     or await page.locator("#MiddleColumn .MessageList:visible").count() != 1
                     or await row.evaluate(
-                        "node=>node.matches('.is-protected,.is-ephemeral') || !!node.querySelector('.protector,.media-spoiler,.ephemeral-header,.Album,.message-album,.one-time-media')"
+                        "node=>!!node.closest('.is-protected,.is-ephemeral,.media-spoiler,.protector') || !!node.querySelector('.protector,.media-spoiler,.ephemeral-header,.Album,.message-album,.one-time-media')"
                     )
                 ):
                     raise Denied
@@ -514,7 +523,11 @@ class WebSource:
             raise Denied
         await self.start_verified()
         page = self.page
-        await self.open_document(f"{URL}#{chat.peer_id}")
+        url = f"{URL}#{chat.peer_id}"
+        # При повторном чтении в проверенном профиле сохраняем живой список.
+        # После перезагрузки Telegram может склеить последние строки со старым окном
+        if self.binding is None or page.url != url:
+            await self.open_document(url)
         proof = f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]'
         await page.locator(proof).first.wait_for(state="visible", timeout=6500)
         await page.locator(BUBBLES + ", #MiddleColumn .MessageList .empty").first.wait_for(

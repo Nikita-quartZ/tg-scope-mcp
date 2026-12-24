@@ -1,17 +1,29 @@
 from typing import Any
 from unicodedata import category
 
+from tg_scope.application import history
 from tg_scope.application.ports import (
     BoundAccount,
+    ChatProtection,
     FrameCheck,
     HistoryWindow,
+    MessageLookup,
     Policies,
     Reader,
     RecordingSource,
 )
 from tg_scope.application.privacy import HIDDEN, safe_label, sensitive
 from tg_scope.application.replies import index_rows, parent_id, preview, supplement, thread
-from tg_scope.domain.models import Context, Denied, ListChats, ReadMedia, Request, Search, Updates
+from tg_scope.domain.models import (
+    Context,
+    Denied,
+    History,
+    ListChats,
+    ReadMedia,
+    Request,
+    Search,
+    Updates,
+)
 
 
 def clean(value: str, size: int) -> str:
@@ -22,11 +34,20 @@ class Reading:
     def __init__(self, source: Reader, policies: Policies) -> None:
         self.source = source
         self.policies = policies
+        self.history = history.HistoryCache()
 
     async def run(
         self, action: Request, *, confirm_frames: FrameCheck | None = None
     ) -> dict[str, Any]:
+        if isinstance(action, History) and action.bulk:
+            # Одновременные запросы одной страницы используют одну загрузку
+            async with self.history.lock:
+                return await self._read(action, confirm_frames)
+        return await self._read(action, confirm_frames)
+
+    async def _read(self, action: Request, confirm_frames: FrameCheck | None) -> dict[str, Any]:
         policy = self.policies.load()
+        self.history.sync(policy)
         if isinstance(action, ListChats):
             if policy.grants and isinstance(self.source, BoundAccount):
                 await self.source.check_identity()
@@ -78,6 +99,20 @@ class Reading:
             return result
         if not grant or action.op not in grant.operations:
             raise Denied
+        if isinstance(self.source, ChatProtection):
+            await self.source.check_chat(grant.chat)
+            if self.policies.load() != policy:
+                raise Denied
+        if isinstance(action, History):
+            if action.refresh:
+                self.history.invalidate(action.chat)
+            if action.bulk and (batch := self.history.get(action)) is not None:
+                if isinstance(self.source, BoundAccount):
+                    await self.source.check_identity()
+                if self.policies.load() != policy:
+                    raise Denied
+                if self.history.get(action) is batch:
+                    return history.page(batch, action, cached=True)
         if isinstance(action, Context) and action.mode == "thread" and grant.rights != "read":
             raise Denied
         if isinstance(action, Updates):
@@ -92,9 +127,31 @@ class Reading:
         index = index_rows(grant.chat, rows)
         items = sorted(index.values(), key=lambda m: m.id)
         hidden = {m.id for m in items if sensitive(m.text)}
-        # Не подтверждаем совпадения внутри скрытого текста даже через результаты поиска
+        # В API скрытое совпадение занимает место на странице. Не отдаём его номер
+        # в курсоре и по возможности добираем доступные результаты со следующих страниц
+        incomplete_search = False
         if isinstance(action, Search):
-            items = [m for m in items if m.id not in hidden]
+            visible_hits = [m for m in items if not m.truncated and m.id not in hidden]
+            if isinstance(self.source, MessageLookup):
+                cursor = action.before_id
+                for _ in range(3):
+                    if len(visible_hits) >= action.limit or len(items) < action.limit:
+                        break
+                    search_oldest = items[0].id
+                    if search_oldest <= 1 or (cursor is not None and search_oldest >= cursor):
+                        break
+                    cursor = search_oldest
+                    search_page = action.model_copy(update={"before_id": cursor})
+                    extra = index_rows(grant.chat, await self.source.fetch(grant.chat, search_page))
+                    if self.policies.load() != policy or any(k >= cursor for k in extra):
+                        raise Denied
+                    items = sorted(extra.values(), key=lambda m: m.id)
+                    index.update(extra)
+                    visible_hits = [
+                        m for m in items if not m.truncated and not sensitive(m.text)
+                    ] + visible_hits
+                incomplete_search = len(visible_hits) < action.limit and len(items) == action.limit
+            items = visible_hits
         result = {"chat": action.chat}
         if (
             isinstance(rows, HistoryWindow)
@@ -120,6 +177,9 @@ class Reading:
             items = [m for m in items if action.before_id is None or m.id < action.before_id]
             items = items[-action.limit :][::-1]
             result["next_before_id"] = items[-1].id if len(items) == action.limit else None
+            if incomplete_search and items:
+                result["next_before_id"] = items[-1].id
+                result["search_status"] = "window_limit"
             if isinstance(rows, HistoryWindow):
                 oldest = items[-1].id if items else None
                 result["next_before_id"] = oldest if oldest and oldest > 1 else None
@@ -131,9 +191,11 @@ class Reading:
                     else "window_limit"
                 )
 
+        bulk = isinstance(action, History) and action.bulk
         visible = {m.id: m for m in items}
         if (
             grant.rights == "read"
+            and not bulk
             and not isinstance(action, Updates)
             and not (isinstance(action, Context) and action.mode == "thread")
         ):
@@ -161,8 +223,10 @@ class Reading:
                 "truncated": m.truncated or len(m.text) > 1600,
                 "reply_to": parent_id(m),
                 **(
-                    {"reply": peek}
-                    if grant.rights == "read" and (peek := preview(m, visible))
+                    {"reply_match": m.reply_match}
+                    if bulk and parent_id(m) and m.reply_match == "preview"
+                    else {"reply": peek}
+                    if not bulk and grant.rights == "read" and (peek := preview(m, visible))
                     else {}
                 ),
                 "attachment": m.attachment,
@@ -172,6 +236,15 @@ class Reading:
             }
             for m in items
         ]
+        if isinstance(action, History) and action.bulk:
+            compact = [
+                {k: v for k, v in obj.items() if v is not None and v is not False}
+                for obj in result["messages"]
+            ]
+            status = result.get("history_status", "more" if result["next_before_id"] else "end")
+            batch = history.encode(compact, status)
+            self.history.put(action, batch)
+            return history.page(batch, action, cached=False)
         if isinstance(action, Context) and action.mode == "thread":
             for obj in result["messages"]:
                 if not obj["redacted"]:

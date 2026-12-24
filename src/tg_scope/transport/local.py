@@ -22,6 +22,7 @@ from tg_scope.domain.models import (
     AccessRequest,
     Busy,
     Denied,
+    History,
     ModeRequest,
     Packet,
     ReadMedia,
@@ -119,8 +120,15 @@ async def listen(
                         reader, reading.run(request, confirm_frames=reviews.approve_frames)
                     )
             else:
-                async with asyncio.timeout(52 if isinstance(request, ReadMedia) else 25), gate:
-                    output = await reading.run(request)
+                bulk = isinstance(request, History) and request.bulk
+                async with (
+                    asyncio.timeout(52 if isinstance(request, ReadMedia) or bulk else 25),
+                    gate,
+                ):
+                    if bulk:
+                        output = await connected(reader, reading.run(request))
+                    else:
+                        output = await reading.run(request)
         except (Denied, ValidationError, ValueError):
             output = {"error": "access_denied"}
         except Busy:
@@ -161,6 +169,7 @@ async def call(path: Path, action: WireRequest) -> dict[str, Any]:
             if isinstance(action, ReadMedia) and action.include_frames
             else 63
             if isinstance(action, (AccessRequest, ModeRequest, ReadMedia))
+            or (isinstance(action, History) and action.bulk)
             else 30
         ):
             reader, writer = await asyncio.open_unix_connection(path, limit=512 * 1024)

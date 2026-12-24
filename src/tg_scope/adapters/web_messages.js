@@ -20,8 +20,8 @@ async function readMessages({ peer, selector, proof }) {
   const isPublic = (node) =>
     list.contains(node) &&
     node.getClientRects().length &&
-    !node.matches(".is-protected,.is-ephemeral") &&
-    !node.querySelector(".ephemeral-header,.one-time-media")
+    !node.closest(".is-protected,.is-ephemeral,.media-spoiler,.protector") &&
+    !node.querySelector(".ephemeral-header,.one-time-media,.protector,.media-spoiler")
   // Telegram формирует подсказку с датой создания при наведении мыши
   let changed = false
   for (const node of list.querySelectorAll(".Message[data-message-id]")) {
