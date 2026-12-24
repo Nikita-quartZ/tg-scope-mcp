@@ -131,6 +131,10 @@ def message(row: Any, chat: Chat) -> Message:
         sender=name,
         mine=bool(row.out),
         date=row.date.astimezone(UTC).isoformat(),
+        edited=bool(getattr(row, "edit_date", None)),
+        media_label=str(getattr(getattr(row, "file", None), "name", None) or "")
+        if media_type == "document"
+        else "",
         text=text,
         reply_to=parent if linked else None,
         has_reply=bool(reply),

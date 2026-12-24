@@ -328,3 +328,121 @@ def test_refresh_suspends_missing_grant_with_no_restart(tmp_path):
     stable = rights.load()
     rights.restore([chat])
     assert rights.load() == stable
+
+
+@pytest.mark.parametrize("exception", [TimeoutError, asyncio.CancelledError])
+async def test_settings_interruption_keeps_selection_and_requires_new_proof(
+    exception, monkeypatch, tmp_path
+):
+    from tg_scope.adapters.web_identity import Binding, verify_binding
+    from tg_scope.domain.models import Grant, Policy
+
+    binding = Binding(profile=LINK.key, account="a" * 32)
+    verify_binding(tmp_path, binding, enroll=True)
+    rights = LiveRights(LINK, tmp_path)
+    chat = Chat(key=rights.key(45), peer_id=45, title="Пример", kind="user")
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    source = WebSource(stub_page(), LINK, rights, binding=binding)
+    source.page.goto = AsyncMock()
+    identify = AsyncMock(side_effect=[exception(), binding, binding])
+    monkeypatch.setattr("tg_scope.adapters.web.identify", identify)
+    reader = Reading(source, rights)
+    if exception == asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await reader.run(ListChats())
+    result = await reader.run(ListChats())
+    assert rights.enabled and result["chats"][0]["chat"] == chat.key
+    assert not source.reset_needed and identify.await_count == 2
+    assert source.page.goto.await_count == 2
+    assert rights.read().keys == [chat.key]
+
+
+async def test_persistent_timeout_does_not_release_anything(tmp_path, monkeypatch):
+    from tg_scope.adapters.web_identity import Binding, verify_binding
+
+    binding = Binding(profile=LINK.key, account="a" * 32)
+    verify_binding(tmp_path, binding, enroll=True)
+    rights = LiveRights(LINK, tmp_path)
+    source = WebSource(stub_page(), LINK, rights, binding=binding)
+    source.page.goto = AsyncMock()
+    check = AsyncMock(side_effect=TimeoutError())
+    monkeypatch.setattr("tg_scope.adapters.web.identify", check)
+    with pytest.raises(TimeoutError):
+        await source.check_identity()
+    assert check.await_count == 2 and source.reset_needed and rights.enabled
+    monkeypatch.setattr(
+        "tg_scope.adapters.web.identify",
+        AsyncMock(return_value=binding.model_copy(update={"account": "b" * 32})),
+    )
+    with pytest.raises(Denied):
+        await source.check_identity()
+    assert not rights.enabled
+
+
+async def test_twenty_one_history_calls_after_temporary_failure(tmp_path, monkeypatch):
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from tg_scope.adapters.web_identity import Binding, verify_binding
+    from tg_scope.application.profiles import Profile, Profiles
+    from tg_scope.domain.models import Grant, Message, Policy
+    from tg_scope.transport.local import call, listen
+
+    binding = Binding(profile=LINK.key, account="a" * 32)
+    verify_binding(tmp_path, binding, enroll=True)
+    rights = LiveRights(LINK, tmp_path)
+    chats = [
+        Chat(key=rights.key(n), peer_id=n, title=f"Пример {n}", kind="user") for n in range(1, 22)
+    ]
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read") for chat in chats},
+        )
+    )
+    source = WebSource(stub_page(), LINK, rights, binding=binding)
+    source.page.goto = AsyncMock()
+    checks = 0
+
+    async def check(page, key):
+        nonlocal checks
+        checks += 1
+        if checks == 10:
+            raise TimeoutError
+        return binding
+
+    monkeypatch.setattr("tg_scope.adapters.web.identify", check)
+
+    async def collect(chat, request):
+        await source.start_verified()
+        await source.verify_owner()
+        return [Message(peer_id=chat.peer_id, id=1, text="Пример", sender="", date="", mine=False)]
+
+    source._messages = collect
+    profiles = Profiles()
+    profiles.register(
+        Profile(
+            LINK.key,
+            LINK.label,
+            "Telegram Web",
+            Owner(source, rights, False, web=True),
+            Reading(source, rights),
+        )
+    )
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        sock = Path(d) / "s"
+        async with listen(sock, profiles, os.getuid()):
+            assert len((await call(sock, ListChats()))["chats"]) == 21
+            for chat in chats:
+                assert (await call(sock, History(chat=chat.key)))["messages"][0]["id"] == 1
+            assert len((await call(sock, ListChats()))["chats"]) == 21
+            assert (await call(sock, History(chat="another"))) == {"error": "access_denied"}
+            assert checks == 45 and source.page.goto.await_count == 2

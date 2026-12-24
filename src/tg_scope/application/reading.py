@@ -1,7 +1,14 @@
 from typing import Any
 from unicodedata import category
 
-from tg_scope.application.ports import BoundAccount, FrameCheck, Policies, Reader, RecordingSource
+from tg_scope.application.ports import (
+    BoundAccount,
+    FrameCheck,
+    HistoryWindow,
+    Policies,
+    Reader,
+    RecordingSource,
+)
 from tg_scope.application.privacy import HIDDEN, safe_label, sensitive
 from tg_scope.application.replies import index_rows, parent_id, preview, supplement, thread
 from tg_scope.domain.models import Context, Denied, ListChats, ReadMedia, Request, Search, Updates
@@ -107,6 +114,16 @@ class Reading:
             items = [m for m in items if action.before_id is None or m.id < action.before_id]
             items = items[-action.limit :][::-1]
             result["next_before_id"] = items[-1].id if len(items) == action.limit else None
+            if isinstance(rows, HistoryWindow):
+                oldest = items[-1].id if items else None
+                result["next_before_id"] = oldest if oldest and oldest > 1 else None
+                result["history_status"] = (
+                    "start"
+                    if oldest == 1
+                    else "more"
+                    if len(items) == action.limit
+                    else "window_limit"
+                )
 
         visible = {m.id: m for m in items}
         if (
@@ -129,6 +146,8 @@ class Reading:
             else {
                 "id": m.id,
                 "date": safe_label(m.date, 64),
+                **({"edited": True} if m.edited else {}),
+                **({"date_status": "unknown"} if not m.date else {}),
                 "sender": safe_label(m.sender, 96),
                 "mine": m.mine,
                 "text": clean(m.text, 1600),
@@ -141,6 +160,8 @@ class Reading:
                     else {}
                 ),
                 "attachment": m.attachment,
+                **({"media_label": safe_label(m.media_label, 160)} if m.media_label else {}),
+                **({"content_status": "unavailable"} if not m.text and not m.attachment else {}),
                 **({"media_type": m.media_type, "duration": m.duration} if m.media_type else {}),
             }
             for m in items

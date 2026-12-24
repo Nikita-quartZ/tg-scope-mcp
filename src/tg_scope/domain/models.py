@@ -149,7 +149,18 @@ class Policy(Model):
 
 
 type MediaType = Literal[
-    "voice", "video", "round", "photo", "sticker", "audio", "document", "gif", "other"
+    "voice",
+    "video",
+    "round",
+    "photo",
+    "sticker",
+    "audio",
+    "document",
+    "gif",
+    "poll",
+    "contact",
+    "location",
+    "other",
 ]
 RECORDINGS = frozenset({"voice", "video", "round"})
 MAX_RECORDING = 32 * 1024 * 1024
@@ -170,6 +181,8 @@ class Message(Model):
     media_type: MediaType | None = None
     duration: Annotated[int, Field(ge=0, le=86400)] | None = None
     attachment: bool = False
+    media_label: str = ""
+    edited: bool = False
     truncated: bool = False
 
 

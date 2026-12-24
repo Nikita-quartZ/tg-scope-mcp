@@ -205,3 +205,28 @@ async def test_one_permission_without_silent_legacy_expansion(policies):
     ]:
         with pytest.raises(Denied):
             await reader.run(action)
+
+
+def test_repeat_launcher_respects_local_address_and_never_needs_token(
+    tmp_path, monkeypatch, capsys
+):
+    from unittest.mock import MagicMock
+
+    from tg_scope.adapters.storage import write_private
+    from tg_scope.interfaces.admin import http
+
+    mock = MagicMock()
+    monkeypatch.setattr(http, "HTTPConnection", mock)
+    assert not http.reopen_panel(tmp_path)
+    write_private(tmp_path / "panel.ready", http.PanelAddress(port=45000))
+    conn = mock.return_value
+    conn.getresponse.return_value.status = 204
+    assert http.reopen_panel(tmp_path)
+    mock.assert_called_once_with("127.0.0.1", 45000, timeout=5)
+    assert conn.request.call_args.args == ("POST", "/api/refresh")
+    assert "Authorization" not in conn.request.call_args.kwargs["headers"]
+    conn.close.assert_called_once()
+    assert "http" not in capsys.readouterr().out
+    (tmp_path / "panel.ready").write_text('{"port": 45000, "host":"example.org"}')
+    assert not http.reopen_panel(tmp_path)
+    mock.assert_called_once()

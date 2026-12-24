@@ -12,6 +12,7 @@ from tg_scope.domain.models import Denied, Model
 DIALOGS = "#LeftColumn .chat-list:visible"
 MENU = '#LeftColumn [data-testid="main-menu-button"]:visible,#LeftMainHeader button:visible:has(.animated-menu-icon:not(.state-back))'
 SETTINGS = '[data-testid="main-menu-settings"]:visible,.MenuItem:visible:has(.icon-settings)'
+BACK = '#LeftColumn [data-testid="settings-back"]:visible, #LeftColumn .left-header button:visible:has(.icon-arrow-left)'
 SELF = "#LeftColumn .settings-main-scroll .ProfileInfo .Avatar[data-peer-id]:visible"
 
 
@@ -29,19 +30,20 @@ async def identify(page: Page, profile: str) -> Binding:
     proof = page.locator(SELF)
     await proof.first.wait_for(state="visible", timeout=4000)
     if await proof.count() != 1:
-        raise Denied
+        raise TimeoutError("ambiguous_profile")
     uid = await proof.get_attribute("data-peer-id", timeout=1500)
-    await page.keyboard.press("Escape")
+    # Telegram ещё может проигрывать анимацию, когда клавиша Escape уже нажата
+    back = page.locator(BACK)
+    if await back.count() == 1:
+        await back.click(timeout=2500)
+    else:
+        await page.keyboard.press("Escape")
     await proof.wait_for(state="hidden", timeout=3500)
     await page.locator(DIALOGS).first.wait_for(state="visible", timeout=3500)
-    if (
-        page.url != start
-        or not uid
-        or not uid.isascii()
-        or not uid.isdecimal()
-        or not 0 < int(uid) < 2**53
-    ):
-        raise Denied
+    if page.url != start:
+        raise TimeoutError("navigation_changed")
+    if not uid or not uid.isascii() or not uid.isdecimal() or not 0 < int(uid) < 2**53:
+        raise TimeoutError("unconfirmed_owner")
     return Binding(profile=profile, account=uuid5(NAMESPACE_OID, f"tg-owner-{profile}-{uid}").hex)
 
 

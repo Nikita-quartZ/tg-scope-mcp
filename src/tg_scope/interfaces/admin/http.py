@@ -2,11 +2,12 @@ import asyncio
 import secrets
 import socket
 import webbrowser
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from time import monotonic
 
 import uvicorn
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
@@ -14,9 +15,10 @@ from starlette.routing import Route
 
 from tg_scope.adapters.accounts import Accounts, LoginIssue
 from tg_scope.adapters.clients import Client, ClientEdit, ClientSettings
+from tg_scope.adapters.storage import read_private, write_private
 from tg_scope.application.owner import Change, Conversation, Owner
 from tg_scope.application.review import Decision, Reviews
-from tg_scope.domain.models import Conflict, Denied, History, ReadMedia, Updates
+from tg_scope.domain.models import Conflict, Denied, History, Model, ReadMedia, Updates
 
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
@@ -28,6 +30,41 @@ HEADERS = {
         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
     ),
 }
+
+
+class PanelAddress(Model):
+    port: int = Field(ge=1024, le=65535)
+
+
+def reopen_panel(folder: Path) -> bool:
+    """Повторное открытие через тот же маршрут, что и кнопка обновления, без передачи ключа"""
+    try:
+        port = PanelAddress.model_validate_json(read_private(folder / "panel.ready")).port
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request(
+                "POST",
+                "/api/refresh",
+                body=b"{}",
+                headers={
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Content-Type": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            if response.status == 429:
+                print(
+                    "Панель уже открывалась. Проверь вкладки браузера или повтори через 10 секунд"
+                )
+                return True
+            if response.status == 204:
+                print("Панель TG Scope открыта в браузере")
+                return True
+        finally:
+            connection.close()
+    except (OSError, HTTPException, ValidationError):
+        return False
+    return False
 
 
 def application(
@@ -251,7 +288,11 @@ async def panel(owner: Owner | Accounts | None, *, reviews: Reviews | None = Non
             await ready.wait()
             print("Вкладка панели авторизована", flush=True)
             if isinstance(owner, Accounts):
-                await asyncio.to_thread((owner.folder / "panel.ready").touch, mode=0o600)
+                await asyncio.to_thread(
+                    write_private,
+                    owner.folder / "panel.ready",
+                    PanelAddress(port=sock.getsockname()[1]),
+                )
             elif owner is None:
                 await asyncio.sleep(1800)
                 server.should_exit = True

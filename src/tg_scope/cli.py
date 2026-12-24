@@ -23,7 +23,15 @@ BASE = Path.home() / ".local" / "share" / "tg-scope"
 async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
     private_directory(folder)
     with (folder / "owner.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args.command == "panel" and not args.demo:
+                from tg_scope.interfaces.admin.http import reopen_panel
+
+                if await asyncio.to_thread(reopen_panel, folder):
+                    return
+            raise
         if args.command == "login":
             from tg_scope.adapters.telegram import login
 

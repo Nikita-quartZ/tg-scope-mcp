@@ -1753,3 +1753,12 @@ dialog h2 {
 .revokeAll:hover {
   background: #ffe2e2;
 }
+
+.mediaLabel {
+  display: block;
+  max-width: min(270px, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}

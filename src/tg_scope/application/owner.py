@@ -77,6 +77,8 @@ class Owner:
                     "text": clean(m.text, 4096),
                     "attachment": m.attachment,
                     "media_type": m.media_type,
+                    "media_label": clean(m.media_label, 160),
+                    "edited": m.edited,
                     "duration": m.duration,
                     "id": m.id,
                     "reply": parent_id(m),

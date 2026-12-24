@@ -625,6 +625,9 @@ const mediaNames = {
   sticker: ["Стикер", "sticker"],
   document: ["Файл", "paperclip"],
   gif: ["GIF", "movie"],
+  poll: ["Опрос", "paperclip"],
+  location: ["Геопозиция", "paperclip"],
+  contact: ["Контакт", "user"],
   other: ["Вложение", "paperclip"],
 }
 function mediaDuration(seconds) {
@@ -642,6 +645,11 @@ function mediaCard(m, chat, valid) {
   disc.append(icon(symbol))
   const details = element("div", "mediaInfo")
   details.append(element("b", "", title))
+  if (m.media_label) {
+    const caption = element("span", "mediaLabel", m.media_label)
+    caption.title = m.media_label
+    details.append(caption)
+  }
   const duration = mediaDuration(m.duration)
   if (voice) {
     const bars = element("span", "voiceBars")
@@ -923,7 +931,11 @@ async function loadThread() {
       const body = element("p", "", m.text || (m.attachment ? "" : "Текст недоступен"))
       body.dir = "auto"
       if (m.truncated) body.append(element("small", "", "Сообщение сокращено"))
-      const stamp = element("time", "", messageClock(m.date))
+      const stamp = element("time", "", (m.edited ? "изм. " : "") + messageClock(m.date))
+      if (/^\d{4}-\d\d-\d\dT/.test(m.date)) {
+        stamp.dateTime = m.date
+        stamp.title = new Date(m.date).toLocaleString("ru-RU")
+      }
       body.append(stamp)
       bubble.append(body)
       replies.links(m, bubble)

@@ -11,6 +11,10 @@ class BoundAccount(Protocol):
     async def check_identity(self) -> None: ...
 
 
+class HistoryWindow(list[Message]):
+    """Ограниченная выборка. Короткая страница не доказывает, что история закончилась."""
+
+
 class Reader(Protocol):
     async def fetch(self, chat: Chat, request: Read) -> list[Message]: ...
 

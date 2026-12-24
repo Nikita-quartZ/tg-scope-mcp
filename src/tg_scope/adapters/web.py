@@ -12,13 +12,16 @@ from urllib.parse import urlsplit
 from uuid import NAMESPACE_OID, uuid5
 
 from playwright.async_api import BrowserContext, Download, Page, Playwright, async_playwright
+from playwright.async_api import Error as BrowserError
 from pydantic import Field
 
 from tg_scope.adapters import recognition
 from tg_scope.adapters import scratch as media_work
 from tg_scope.adapters.storage import private_directory, read_private, write_private
+from tg_scope.adapters.web_history import collect_window
 from tg_scope.adapters.web_identity import DIALOGS, Binding, identify, verify_binding
 from tg_scope.application.owner import Owner
+from tg_scope.application.ports import HistoryWindow
 from tg_scope.application.privacy import sensitive
 from tg_scope.application.profiles import Profile, Profiles
 from tg_scope.application.reading import Reading, clean
@@ -28,6 +31,7 @@ from tg_scope.domain.models import (
     Card,
     Chat,
     Conflict,
+    Context,
     Denied,
     Grant,
     History,
@@ -237,6 +241,7 @@ class WebSource:
         self.rights = rights
         self.binding = binding
         self.interrupted = False
+        self.reset_needed = False
         self.lock = asyncio.Lock()
         self.downloads = downloads
         self.pending_file: asyncio.Future[Download] | None = None
@@ -280,13 +285,27 @@ class WebSource:
                 raise Denied
             verify_binding(self.rights.path.parent, self.binding)
             await self.ensure()
-        except BaseException:
+        except (BrowserError, TimeoutError, asyncio.CancelledError):
+            # Потерянное событие интерфейса или отмена не доказывают смену владельца
+            self.reset_needed = True
+            raise
+        except (Denied, OSError, ValueError):
             self.disable()
             raise
 
+    async def start_verified(self) -> None:
+        await self.ensure()
+        if self.reset_needed:
+            await self.open_document(URL)
+        await self.verify_owner()
+
     async def check_identity(self) -> None:
         async with self.lock:
-            await self.verify_owner()
+            try:
+                await self.start_verified()
+            except (BrowserError, TimeoutError):
+                self.reset_needed = True
+                await self.start_verified()
 
     async def open_document(self, url: str) -> None:
         # Меняем документ целиком. Смена одного фрагмента URL не всегда открывает чат
@@ -295,97 +314,105 @@ class WebSource:
         await self.page.goto(url, wait_until="domcontentloaded", timeout=12500)
         self.interrupted = False
         await self.ensure()
+        self.reset_needed = False
 
     async def dialogs(self) -> list[Chat]:
         async with self.lock:
-            await self.ensure()
-            if self.binding is not None and (self.cards or self.page.url != URL):
-                # После прокрутки Telegram может оставить в DOM только конец списка даже при scrollTop=0
-                await self.open_document(URL)
-            await self.verify_owner()
-            listing = self.page.locator(DIALOGS).first
-            await listing.wait_for(state="visible", timeout=15000)
-            found: dict[int, Chat] = {}
-            positions: dict[int, float] = {}
-            cards: dict[str, Card] = {}
-            # Telegram использует виртуальный список. Читаем подписи и превью для панели
-            await listing.evaluate("(n)=>n.scrollTop=0")
-            stable = 0
             try:
-                for _ in range(70):
-                    await asyncio.sleep(0.17)
-                    snapshot = await listing.evaluate("""list=>{
-                      const results=[];
-                      const canvas=document.createElement('canvas');
-                      canvas.width=canvas.height=92;
-                      const paint=canvas.getContext('2d');
-                      const avatar=node=>{
-                        const img=node.querySelector('.Avatar img.avatar-photo,.Avatar img:not(.emoji),img.avatar-photo,.Avatar canvas');
-                        if (!img || img.tagName==='IMG' && (!img.complete || !img.naturalWidth)) return '';
-                        try {
-                          paint.clearRect(0,0,92,92);
-                          paint.drawImage(img,0,0,92,92);
-                          const encoded=canvas.toDataURL('image/webp',.82);
-                          return encoded.startsWith('data:image/webp;base64,') && encoded.length<24576 ? encoded:'';
-                        } catch {return ''}
-                      };
-                      for (const node of list.querySelectorAll('.Chat')) {
-                        const marker=(node.dataset.testid||'').match(/^chat-item-(-?[0-9]+)$/);
-                        const href=node.querySelector('a.ListItem-button')?.getAttribute('href')||'';
-                        const route=href.match(/^#(-?[0-9]+)(?:$|_)/);
-                        const id=marker?.[1]||route?.[1];
-                        if (!id || (route && route[1]!==id) || node.classList.contains('community')) continue;
-                        const title=node.querySelector('.info-row .fullName')?.innerText;
-                        const time=node.querySelector('.LastMessageMeta .time')?.innerText||'';
-                        const top=node.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop;
-                        if(!title || !node.getClientRects().length || id==='777000')continue;
-                        const brief=node.querySelector('.last-message,.LastMessage,.subtitle .message,.info .subtitle-text');
-                        const cloned=brief?.cloneNode(true);
-                        cloned?.querySelectorAll('.draft,.spoiler,.sender-name .emoji').forEach(n=>n.remove());
-                        cloned?.querySelectorAll('img.emoji').forEach(n=>n.replaceWith(n.alt||''));
-                        const preview=brief?.querySelector('.draft')?'Черновик':(cloned?.textContent?.slice(0,160)||'');
-                        const unread=node.querySelector('.chat-badge-transition,.ChatBadge,.Badge,.unread-count,.UnreadBadge')?.innerText?.trim()||'';
-                        results.push({id,title,time,top,avatar:avatar(node),preview,unread,
-                          pinned:!!node.querySelector('.icon-pin,.icon-pinned')});
-                      }
-                      const end=list.scrollTop+list.clientHeight>=list.scrollHeight-3;
-                      if (!end) list.scrollTop+=Math.max(1,Math.floor(list.clientHeight*0.8));
-                      return {results,end};
-                    }""")
-                    before = len(found)
-                    for item in snapshot["results"]:
-                        ident = int(item["id"])
-                        if ident in (0, 777000) or abs(ident) > 2**53 - 1:
-                            continue
-                        positions[ident] = item["top"]
-                        key = self.key(ident)
-                        avatar = item["avatar"] or (cards[key].avatar if key in cards else "")
-                        unread = item["unread"][:8]
-                        cards[key] = Card(
-                            avatar=avatar,
-                            preview=" ".join(clean(item["preview"], 160).split()),
-                            unread=int(unread) if unread.isdecimal() else 0,
-                            pinned=item["pinned"],
-                        )
-                        found[ident] = Chat(
-                            activity=clean(item["time"], 48),
-                            key=self.key(ident),
-                            peer_id=ident,
-                            title=clean(item["title"], 100),
-                            kind="group" if ident < 0 else "user",
-                        )
-                    stable = stable + 1 if snapshot["end"] and len(found) == before else 0
-                    if stable >= 3:
-                        break
-            finally:
-                await listing.evaluate("(n)=>n.scrollTop=0")
-            await self.ensure()
-            # Для виртуального списка порядок элементов DOM не совпадает с визуальным
-            result = [found[key] for key in sorted(found, key=lambda k: positions[k])]
-            await self.verify_owner()
-            self.rights.restore(result)
-            self.cards = cards
-            return result
+                return await self._dialogs()
+            except (BrowserError, TimeoutError):
+                self.reset_needed = True
+                return await self._dialogs()
+
+    async def _dialogs(self) -> list[Chat]:
+        await self.ensure()
+        if self.binding is not None and (self.reset_needed or self.cards or self.page.url != URL):
+            # После прокрутки Telegram может оставить в DOM только конец списка даже при scrollTop=0
+            await self.open_document(URL)
+        await self.verify_owner()
+        listing = self.page.locator(DIALOGS).first
+        await listing.wait_for(state="visible", timeout=15000)
+        found: dict[int, Chat] = {}
+        positions: dict[int, float] = {}
+        cards: dict[str, Card] = {}
+        # Telegram использует виртуальный список. Читаем подписи и превью для панели
+        await listing.evaluate("(n)=>n.scrollTop=0")
+        stable = 0
+        try:
+            for _ in range(70):
+                await asyncio.sleep(0.17)
+                snapshot = await listing.evaluate("""list=>{
+                  const results=[];
+                  const canvas=document.createElement('canvas');
+                  canvas.width=canvas.height=92;
+                  const paint=canvas.getContext('2d');
+                  const avatar=node=>{
+                    const img=node.querySelector('.Avatar img.avatar-photo,.Avatar img:not(.emoji),img.avatar-photo,.Avatar canvas');
+                    if (!img || img.tagName==='IMG' && (!img.complete || !img.naturalWidth)) return '';
+                    try {
+                      paint.clearRect(0,0,92,92);
+                      paint.drawImage(img,0,0,92,92);
+                      const encoded=canvas.toDataURL('image/webp',.82);
+                      return encoded.startsWith('data:image/webp;base64,') && encoded.length<24576 ? encoded:'';
+                    } catch {return ''}
+                  };
+                  for (const node of list.querySelectorAll('.Chat')) {
+                    const marker=(node.dataset.testid||'').match(/^chat-item-(-?[0-9]+)$/);
+                    const href=node.querySelector('a.ListItem-button')?.getAttribute('href')||'';
+                    const route=href.match(/^#(-?[0-9]+)(?:$|_)/);
+                    const id=marker?.[1]||route?.[1];
+                    if (!id || (route && route[1]!==id) || node.classList.contains('community')) continue;
+                    const title=node.querySelector('.info-row .fullName')?.innerText;
+                    const time=node.querySelector('.LastMessageMeta .time')?.innerText||'';
+                    const top=node.getBoundingClientRect().top-list.getBoundingClientRect().top+list.scrollTop;
+                    if(!title || !node.getClientRects().length || id==='777000')continue;
+                    const brief=node.querySelector('.last-message,.LastMessage,.subtitle .message,.info .subtitle-text');
+                    const cloned=brief?.cloneNode(true);
+                    cloned?.querySelectorAll('.draft,.spoiler,.sender-name .emoji').forEach(n=>n.remove());
+                    cloned?.querySelectorAll('img.emoji').forEach(n=>n.replaceWith(n.alt||''));
+                    const preview=brief?.querySelector('.draft')?'Черновик':(cloned?.textContent?.slice(0,160)||'');
+                    const unread=node.querySelector('.chat-badge-transition,.ChatBadge,.Badge,.unread-count,.UnreadBadge')?.innerText?.trim()||'';
+                    results.push({id,title,time,top,avatar:avatar(node),preview,unread,
+                      pinned:!!node.querySelector('.icon-pin,.icon-pinned')});
+                  }
+                  const end=list.scrollTop+list.clientHeight>=list.scrollHeight-3;
+                  if (!end) list.scrollTop+=Math.max(1,Math.floor(list.clientHeight*0.8));
+                  return {results,end};
+                }""")
+                before = len(found)
+                for item in snapshot["results"]:
+                    ident = int(item["id"])
+                    if ident in (0, 777000) or abs(ident) > 2**53 - 1:
+                        continue
+                    positions[ident] = item["top"]
+                    key = self.key(ident)
+                    avatar = item["avatar"] or (cards[key].avatar if key in cards else "")
+                    unread = item["unread"][:8]
+                    cards[key] = Card(
+                        avatar=avatar,
+                        preview=" ".join(clean(item["preview"], 160).split()),
+                        unread=int(unread) if unread.isdecimal() else 0,
+                        pinned=item["pinned"],
+                    )
+                    found[ident] = Chat(
+                        activity=clean(item["time"], 48),
+                        key=self.key(ident),
+                        peer_id=ident,
+                        title=clean(item["title"], 100),
+                        kind="group" if ident < 0 else "user",
+                    )
+                stable = stable + 1 if snapshot["end"] and len(found) == before else 0
+                if stable >= 3:
+                    break
+        finally:
+            await listing.evaluate("(n)=>n.scrollTop=0")
+        await self.ensure()
+        # Для виртуального списка порядок элементов DOM не совпадает с визуальным
+        result = [found[key] for key in sorted(found, key=lambda k: positions[k])]
+        await self.verify_owner()
+        self.rights.restore(result)
+        self.cards = cards
+        return result
 
     async def latest(self, chat: Chat) -> int:
         # Позицию последнего сообщения нельзя гарантировать по окну браузера
@@ -393,11 +420,19 @@ class WebSource:
 
     async def fetch(self, chat: Chat, request: Read) -> list[Message]:
         async with self.lock:
-            return await self._messages(chat, request)
+            try:
+                return await self._messages(chat, request)
+            except (BrowserError, TimeoutError):
+                if self.binding is None:
+                    raise
+                self.reset_needed = True
+                return await self._messages(chat, request)
 
     async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
         async with self.lock:
-            rows = await self._messages(chat, History(chat=chat.key))
+            rows = await self._messages(
+                chat, Context(chat=chat.key, message_id=message_id, radius=1)
+            )
             matches = [row for row in rows if row.id == message_id and row.peer_id == chat.peer_id]
             if len(matches) != 1 or matches[0].media_type not in RECORDINGS:
                 raise Denied
@@ -470,9 +505,8 @@ class WebSource:
             or isinstance(request, Updates)
         ):
             raise Denied
-        await self.ensure()
+        await self.start_verified()
         page = self.page
-        await self.verify_owner()
         await self.open_document(f"{URL}#{chat.peer_id}")
         proof = f'#MiddleColumn .MiddleHeader .chat-info-wrapper [data-peer-id="{chat.peer_id}"]'
         await page.locator(proof).first.wait_for(state="visible", timeout=6500)
@@ -492,64 +526,8 @@ class WebSource:
                 break
             previous = ids
         await self.ensure()
-        data = await page.evaluate(
-            """({peer,selector,proof})=>{
-          if(location.origin!=='https://web.telegram.org' || location.pathname!=='/a/' || location.search ||
-             location.hash!=='#'+peer || document.querySelectorAll(proof).length!==1 ||
-             !document.querySelector(proof).getClientRects().length)return null;
-          const visible = [...document.querySelectorAll('#MiddleColumn .MessageList')].filter(n=>n.getClientRects().length);
-          if(visible.length!==1)return null;
-          const result=[];
-          for (const node of document.querySelectorAll(selector)) {
-            if (!visible[0].contains(node) || !node.getClientRects().length || node.matches('.is-protected,.is-ephemeral')||node.querySelector('.ephemeral-header,.one-time-media')) continue;
-            const id=Number(node.dataset.messageId);
-            if(!Number.isSafeInteger(id)||id<=0||id>2147483647)continue;
-            const embedded='.EmbeddedMessage,[data-testid="embedded-message"]';
-            const replies = node.querySelectorAll(embedded);
-            const quoted = replies.length===1 ? replies[0] : null;
-            const ownPart = sel => [...node.querySelectorAll(sel)].find(n=>!n.closest(embedded));
-            const has_reply = !!replies.length || node.classList.contains('has-reply') || !!node.dataset.replyToMessageId;
-            const sourcePeer = node.dataset.replyToPeerId || quoted?.dataset.replyToPeerId;
-            const local = (!sourcePeer || sourcePeer===peer) && replies.length<=1 &&
-              !quoted?.querySelector('.embedded-sender-chat,.embedded-chat-icon,.embedded-origin-icon,.embedded-forward-sender-wrapper,.spoiler');
-            const original = local ? (node.dataset.replyToMessageId || quoted?.dataset.replyToMessageId) : null;
-            const reply_to = original && /^[1-9][0-9]*$/.test(original) && Number(original)<id ? Number(original) : null;
-            const citation=local ? quoted?.querySelector('.embedded-text-wrapper') : null;
-            const hint=citation?.innerText?.trim().slice(0,1024)||'';
-            const author=local ? quoted?.querySelector('.embedded-sender')?.innerText?.trim()||'' : '';
-            const body=ownPart('.text-content')||ownPart('.message-text,.MessageText,[data-testid="message-text"]');
-            const clone=body?.cloneNode(true);
-            clone?.querySelectorAll('.EmbeddedMessage,[data-testid="embedded-message"],.MessageMeta,.message-meta,[data-testid="message-meta"],.Reactions,.spoiler,script,style').forEach(x=>x.remove());
-            clone?.querySelectorAll('br').forEach(x=>x.replaceWith(String.fromCharCode(10)));
-            clone?.querySelectorAll('img.emoji,img.custom-emoji').forEach(x=>x.replaceWith(x.alt||''));
-            const mine=node.classList.contains('own');
-            const group=node.closest('.sender-group-container');
-            const sender=ownPart('.message-title-name,.sender-title,.message-title .fullName')?.innerText
-                ||group?.querySelector('.message-title-name,.sender-title')?.innerText||'';
-            const date=ownPart('.message-time,.MessageMeta .time,time')?.innerText||'';
-            const day=node.closest('.MessageList .message-date-group,.MessageList .MessageListItem-group,.MessageList .message-group-date')?.querySelector('.sticky-date-text,.sticky-date,.date,.message-date')?.innerText||'';
-            const media=[['.RoundVideo,.round-video-host','round'],
-              ['.voice-duration,.waveform-wrapper,.Voice,.voice-message','voice'],
-              ['.Sticker,.sticker-media:not(.emoji),.sticker','sticker'],
-              ['.Video,.media-inner video,.media-inner .message-media-duration,.media-inner.dark .icon-play','video'],
-              ['.Photo,.media-inner img,.media-inner canvas','photo'],
-              ['.Document','document'],['.Audio','audio'],['.media-inner','other']]
-              .find(([selector])=>ownPart(selector));
-            const time=ownPart('.voice-duration,.message-media-duration,.Audio .duration')?.innerText||'';
-            const parts=time.match(/[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?/g)?.pop()?.split(':');
-            const duration=parts?.reduce((t,n)=>t*60+Number(n),0);
-            result.push({id,mine,sender,date,day,has_reply,reply_to,
-               hint:!original && !sourcePeer ? hint:'',author,quote:quoted?.classList.contains('is-quote')?hint:'',
-               text:clone?.textContent?.trim()||'',
-               duration:duration && duration<86400?duration:null,media_type:media?.[1]||null,attachment:!!media});
-          }
-          return result;
-        }""",
-            {"peer": str(chat.peer_id), "selector": BUBBLES, "proof": proof},
-        )
+        data = await collect_window(page, chat, request, proof, BUBBLES)
         await self.ensure()
-        if data is None:
-            raise Denied
         await self.verify_owner()
         # В Telegram Web часто есть только фрагмент текста. Не переходим по ссылке
         # из цитаты и не загружаем другие диалоги. Учитываем весь текущий список до поиска
@@ -558,7 +536,7 @@ class WebSource:
                 item["sender"] = (
                     "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
                 )
-        results = []
+        results: list[Message] = HistoryWindow() if isinstance(request, History) else []
         for item in data:
             author = item.pop("author")
             hint = " ".join(item.pop("hint").split())
@@ -647,7 +625,15 @@ class WebAccounts:
             await page.locator(DIALOGS).first.wait_for(state="visible", timeout=30000)
             if not safe_page(page) or await page.locator(LOGIN).first.is_visible():
                 raise WebError("expired")
-            current = await identify(page, link.key)
+            try:
+                current = await identify(page, link.key)
+            except (BrowserError, TimeoutError):
+                if not safe_page(page) or await page.locator(LOGIN).first.is_visible():
+                    raise Denied from None
+                await page.reload(wait_until="domcontentloaded", timeout=12000)
+                if not safe_page(page):
+                    raise Denied from None
+                current = await identify(page, link.key)
             if expected is not None and current != expected:
                 raise Denied
             verify_binding(folder, current, enroll=expected is not None)
