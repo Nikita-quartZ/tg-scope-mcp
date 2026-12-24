@@ -29,7 +29,7 @@ jobs:
         with:
           version: '0.11.16'
           python-version: ${{ matrix.python }}
-      - run: uv sync --locked --extra broker
+      - run: uv sync --locked --extra broker --extra postgres
       - run: .venv/bin/ruff check src tests
       - run: .venv/bin/ruff format --check src tests
       - run: .venv/bin/mypy src

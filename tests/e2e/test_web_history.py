@@ -280,11 +280,11 @@ async def test_large_pages_continue_beyond_the_first_500_rows():
         assert [m["id"] for m in first["messages"]] == list(range(1020, 520, -1))
         again = await reader.run(History(chat=key, limit=500))
         assert again["cached"] and first["messages"] == again["messages"]
-        assert await tab.evaluate("Number(sessionStorage.attempts)") == 1
+        assert await tab.evaluate("Number(sessionStorage.attempts)") == 2
         second = await reader.run(History(chat=key, limit=500, before_id=521))
         assert second["next_before_id"] == 21
         assert [m["id"] for m in second["messages"]] == list(range(520, 20, -1))
-        assert await tab.evaluate("Number(sessionStorage.attempts)") == 2
+        assert await tab.evaluate("Number(sessionStorage.attempts)") == 3
         await browser.close()
 
 

@@ -21,11 +21,14 @@ from tg_scope.application.review import Reviews
 from tg_scope.domain.models import (
     AccessRequest,
     Busy,
+    Collect,
     Denied,
     History,
     ModeRequest,
     Packet,
+    ReadFile,
     ReadMedia,
+    WebOpeningBlocked,
     WireRequest,
 )
 
@@ -120,7 +123,9 @@ async def listen(
                         reader, reading.run(request, confirm_frames=reviews.approve_frames)
                     )
             else:
-                bulk = isinstance(request, History) and request.bulk
+                bulk = (isinstance(request, History) and request.bulk) or isinstance(
+                    request, (Collect, ReadFile)
+                )
                 async with (
                     asyncio.timeout(52 if isinstance(request, ReadMedia) or bulk else 25),
                     gate,
@@ -131,6 +136,8 @@ async def listen(
                         output = await reading.run(request)
         except (Denied, ValidationError, ValueError):
             output = {"error": "access_denied"}
+        except WebOpeningBlocked:
+            output = {"error": "web_open_blocked", "may_mark_read": True}
         except Busy:
             output = {"error": "rate_limited"}
         except Exception:
@@ -168,7 +175,7 @@ async def call(path: Path, action: WireRequest) -> dict[str, Any]:
             90
             if isinstance(action, ReadMedia) and action.include_frames
             else 63
-            if isinstance(action, (AccessRequest, ModeRequest, ReadMedia))
+            if isinstance(action, (AccessRequest, ModeRequest, ReadMedia, Collect, ReadFile))
             or (isinstance(action, History) and action.bulk)
             else 30
         ):

@@ -26,15 +26,16 @@ from tg_scope.application.privacy import sensitive
 from tg_scope.application.profiles import Profile, Profiles
 from tg_scope.application.reading import Reading, clean
 from tg_scope.domain.models import (
+    MAX_DOCUMENT,
     MAX_RECORDING,
     RECORDINGS,
+    TEXT_SUFFIXES,
     Card,
     Chat,
     Conflict,
     Context,
     Denied,
     Grant,
-    History,
     Message,
     Model,
     Policy,
@@ -59,6 +60,7 @@ class WebLink(Model):
 
 
 class Selection(Model):
+    allow_web_open: bool = False
     profile: str = Field(pattern="^[a-f0-9]{24}$")
     revision: int = Field(ge=0)
     keys: list[Annotated[str, Field(pattern="^[a-f0-9]{32}$")]] = Field(max_length=500)
@@ -72,7 +74,11 @@ class LiveRights:
         self.profile = link.key
         self.saved = self.read()
         self.pending = set(self.saved.keys)
-        self.policy = Policy(account=int(link.key, 16), revision=self.saved.revision)
+        self.policy = Policy(
+            account=int(link.key, 16),
+            revision=self.saved.revision,
+            allow_web_open=self.saved.allow_web_open,
+        )
         self.enabled = True
 
     def read(self) -> Selection:
@@ -104,6 +110,7 @@ class LiveRights:
         if active != self.policy.grants:
             self.policy = Policy(
                 account=self.policy.account,
+                allow_web_open=self.policy.allow_web_open,
                 revision=self.policy.revision + 1,
                 grants=active,
             )
@@ -136,6 +143,7 @@ class LiveRights:
             updated = Selection(
                 profile=self.profile,
                 revision=policy.revision,
+                allow_web_open=policy.allow_web_open,
                 keys=sorted(pending.union(policy.grants)),
             )
             write_private(self.path, updated)
@@ -191,30 +199,32 @@ async def remove_download(download: Download) -> None:
         await download.delete()
 
 
-def check_download_size(directory: Path) -> None:
+def check_download_size(directory: Path, maximum: int = MAX_RECORDING) -> None:
     for entry in directory.iterdir():
         with suppress(FileNotFoundError):
-            if entry.stat().st_size > MAX_RECORDING:
+            if entry.stat().st_size > maximum:
                 raise ValueError("media_too_large")
 
 
-def validate_file(path: Path, directory: Path | None) -> Path:
+def validate_file(path: Path, directory: Path | None, maximum: int = MAX_RECORDING) -> Path:
     if directory is not None and path.resolve().parent != directory.resolve():
         raise Denied
-    if not 0 < path.stat().st_size <= MAX_RECORDING:
+    if not 0 < path.stat().st_size <= maximum:
         raise ValueError("media_too_large")
     return path
 
 
-async def checked_path(download: Download, directory: Path | None) -> Path:
+async def checked_path(
+    download: Download, directory: Path | None, maximum: int = MAX_RECORDING
+) -> Path:
     # Chrome пишет под случайным именем. Проверяем весь временный каталог этого профиля
     task = asyncio.create_task(download.path())
     try:
         while not task.done():
             if directory is not None:
-                await asyncio.to_thread(check_download_size, directory)
+                await asyncio.to_thread(check_download_size, directory, maximum)
             await asyncio.wait([task], timeout=0.08)
-        return await asyncio.to_thread(validate_file, task.result(), directory)
+        return await asyncio.to_thread(validate_file, task.result(), directory, maximum)
     finally:
         if not task.done():
             task.cancel()
@@ -441,6 +451,14 @@ class WebSource:
             return await self._messages(chat, request)
 
     async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        return await self._download(chat, message_id, recording=True)
+
+    async def document(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        return await self._download(chat, message_id, recording=False)
+
+    async def _download(
+        self, chat: Chat, message_id: int, *, recording: bool
+    ) -> tuple[Message, bytes]:
         policy = self.rights.load()
         async with self.lock:
             if self.rights.load() != policy:
@@ -449,10 +467,17 @@ class WebSource:
                 chat, Context(chat=chat.key, message_id=message_id, radius=1)
             )
             matches = [row for row in rows if row.id == message_id and row.peer_id == chat.peer_id]
-            if len(matches) != 1 or matches[0].media_type not in RECORDINGS:
+            if len(matches) != 1 or matches[0].truncated:
                 raise Denied
             msg = matches[0]
-            if sensitive(msg.text):
+            if recording:
+                if msg.media_type not in RECORDINGS:
+                    raise Denied
+            elif msg.media_type != "document" or not msg.media_label.casefold().endswith(
+                TEXT_SUFFIXES
+            ):
+                raise Denied
+            if sensitive(msg.text) or sensitive(msg.media_label):
                 return msg, b""
             page = self.page
             row = page.locator(
@@ -472,7 +497,7 @@ class WebSource:
                     or await row.count() != 1
                     or await page.locator("#MiddleColumn .MessageList:visible").count() != 1
                     or await row.evaluate(
-                        "node=>!!node.closest('.is-protected,.is-ephemeral,.media-spoiler,.protector') || !!node.querySelector('.protector,.media-spoiler,.ephemeral-header,.Album,.message-album,.one-time-media')"
+                        "node=>!!node.closest('.is-protected,.is-ephemeral,.media-spoiler,.protector') || !!node.querySelector('.spoiler,.protector,.media-spoiler,.ephemeral-header,.Album,.message-album,.one-time-media')"
                     )
                 ):
                     raise Denied
@@ -495,7 +520,11 @@ class WebSource:
                     ("blob:https://web.telegram.org/", "https://web.telegram.org/a/")
                 ):
                     raise Denied
-                path = await checked_path(download, self.downloads)
+                if not recording and download.suggested_filename != msg.media_label:
+                    raise Denied
+                path = await checked_path(
+                    download, self.downloads, MAX_RECORDING if recording else MAX_DOCUMENT
+                )
                 await verify()
                 body = await asyncio.to_thread(path.read_bytes)
                 await verify()
@@ -556,7 +585,9 @@ class WebSource:
                 item["sender"] = (
                     "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
                 )
-        results: list[Message] = HistoryWindow() if isinstance(request, (History, Context)) else []
+        results = HistoryWindow()
+        results.gap = getattr(data, "gap", False)
+        results.oldest = min((m["id"] for m in data), default=None)
         for item in data:
             author = item.pop("author")
             hint = " ".join(item.pop("hint").split())
@@ -668,7 +699,7 @@ class WebAccounts:
                     link.label,
                     "Telegram Web",
                     owner,
-                    Reading(source, rights),
+                    Reading(source, rights, web=True),
                 )
             )
             self.contexts[link.key] = context

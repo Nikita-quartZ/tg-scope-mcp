@@ -17,8 +17,10 @@ from telethon.sessions import StringSession
 from tg_scope.adapters import recognition
 from tg_scope.adapters.vault import Account, Vault
 from tg_scope.domain.models import (
+    MAX_DOCUMENT,
     MAX_RECORDING,
     RECORDINGS,
+    TEXT_SUFFIXES,
     Busy,
     Card,
     Chat,
@@ -92,6 +94,20 @@ def peer(chat: Chat) -> Any:
     raise Denied
 
 
+def restricted(row: Any) -> bool:
+    return bool(
+        getattr(row, "ttl_period", None)
+        or getattr(row, "noforwards", False)
+        or getattr(getattr(row, "chat", None), "noforwards", False)
+        or getattr(row, "spoiler", False)
+        or getattr(getattr(row, "media", None), "spoiler", False)
+        or any(
+            isinstance(e, types.MessageEntitySpoiler) for e in getattr(row, "entities", None) or []
+        )
+        or getattr(getattr(row, "media", None), "ttl_seconds", None)
+    )
+
+
 def message(row: Any, chat: Chat) -> Message:
     if row.chat_id != chat.peer_id:
         raise Denied
@@ -112,6 +128,9 @@ def message(row: Any, chat: Chat) -> Message:
     if row.media:
         media_type = "other"
         for attr, label in (
+            ("poll", "poll"),
+            ("contact", "contact"),
+            ("geo", "location"),
             ("video_note", "round"),
             ("voice", "voice"),
             ("sticker", "sticker"),
@@ -121,10 +140,16 @@ def message(row: Any, chat: Chat) -> Message:
             ("audio", "audio"),
             ("document", "document"),
         ):
-            if getattr(row, attr, None):
+            if getattr(row, attr, None) or (
+                attr in {"poll", "contact", "geo"} and getattr(row.media, attr, None)
+            ):
                 media_type = cast(MediaType, label)
                 break
-    duration = getattr(getattr(row, "file", None), "duration", None)
+    file = getattr(row, "file", None)
+    duration = getattr(file, "duration", None)
+    size = getattr(file, "size", None)
+    mime = getattr(file, "mime_type", None)
+    group = getattr(row, "grouped_id", None)
     return Message(
         peer_id=chat.peer_id,
         id=row.id,
@@ -136,6 +161,9 @@ def message(row: Any, chat: Chat) -> Message:
         if media_type == "document"
         else "",
         text=text,
+        file_size=size if type(size) is int and size > 0 else None,
+        mime_type=mime if isinstance(mime, str) else "",
+        album_id=str(group) if type(group) is int else "",
         reply_to=parent if linked else None,
         has_reply=bool(reply),
         quote=(getattr(reply, "quote_text", None) or "") if linked else "",
@@ -212,31 +240,47 @@ class Telegram:
         return recent[0].id if recent else 0
 
     async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        return await self._download(chat, message_id, recording=True)
+
+    async def document(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
+        return await self._download(chat, message_id, recording=False)
+
+    async def _download(
+        self, chat: Chat, message_id: int, *, recording: bool
+    ) -> tuple[Message, bytes]:
         from tg_scope.application.privacy import sensitive
 
         entity = peer(chat)
         try:
             row = await self.client.get_messages(entity, ids=message_id)
-            if (
-                not row
-                or row.id != message_id
-                or row.chat_id != chat.peer_id
-                or getattr(row, "noforwards", False)
-                or getattr(row, "ttl_period", None)
-                or getattr(row.media, "ttl_seconds", None)
-                or getattr(row, "spoiler", False)
-                or getattr(row.media, "spoiler", False)
+            if not row or row.id != message_id or row.chat_id != chat.peer_id or restricted(row):
+                raise Denied
+            await self.check_chat(chat)
+            msg = message(row, chat)
+            if not getattr(row, "document", None):
+                raise Denied
+            if recording:
+                if msg.media_type not in RECORDINGS:
+                    raise Denied
+            elif (
+                msg.media_type != "document"
+                or msg.mime_type.casefold()
+                not in {
+                    "text/plain",
+                    "text/csv",
+                    "text/markdown",
+                    "text/tab-separated-values",
+                    "application/json",
+                }
+                or not msg.media_label.casefold().endswith(TEXT_SUFFIXES)
             ):
                 raise Denied
-            if getattr(await self.client.get_entity(entity), "noforwards", False):
-                raise Denied
-            msg = message(row, chat)
-            if msg.media_type not in RECORDINGS or not row.document:
-                raise Denied
-            if sensitive(msg.text):
+            if sensitive(msg.text) or sensitive(msg.media_label):
                 return msg, b""
             size = row.document.size
-            if not 0 < size <= MAX_RECORDING:
+            if type(size) is not int or not 0 < size <= (
+                MAX_RECORDING if recording else MAX_DOCUMENT
+            ):
                 raise ValueError
             body = bytearray()
             async for chunk in self.client.iter_download(row.document):
@@ -306,18 +350,7 @@ class Telegram:
         for row in rows:
             if row.chat_id != chat.peer_id:
                 raise Denied
-            if (
-                getattr(row, "ttl_period", None)
-                or getattr(row, "noforwards", False)
-                or getattr(getattr(row, "chat", None), "noforwards", False)
-                or getattr(row, "spoiler", False)
-                or getattr(getattr(row, "media", None), "spoiler", False)
-                or any(
-                    isinstance(e, types.MessageEntitySpoiler)
-                    for e in getattr(row, "entities", None) or []
-                )
-                or getattr(getattr(row, "media", None), "ttl_seconds", None)
-            ):
+            if restricted(row):
                 # Сохраняем курсор, не выдавая содержимое защищённого сообщения
                 result.append(
                     Message(

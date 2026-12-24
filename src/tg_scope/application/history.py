@@ -1,12 +1,14 @@
 """Короткий кеш больших страниц после фильтрации, отдельно для каждого Reading."""
 
 import asyncio
+import hashlib
 import json
+import secrets
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
-from tg_scope.domain.models import History, Policy
+from tg_scope.domain.models import History, Message, Policy
 
 TTL = 120
 MAX_BYTES = 4 * 1024 * 1024
@@ -20,14 +22,21 @@ class Batch:
     items: tuple[tuple[int, bytes], ...]
     size: int
     status: str
+    fingerprints: tuple[bytes, ...] = ()
 
 
-def encode(rows: list[dict[str, Any]], status: str) -> Batch:
+def encode(rows: list[dict[str, Any]], status: str, fingerprints: tuple[bytes, ...] = ()) -> Batch:
     items = tuple(
         (row["id"], json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode())
         for row in rows
     )
-    return Batch(asyncio.get_running_loop().time(), items, sum(len(b) for _, b in items), status)
+    return Batch(
+        asyncio.get_running_loop().time(),
+        items,
+        sum(len(b) for _, b in items) + 16 * len(fingerprints),
+        status,
+        fingerprints,
+    )
 
 
 def page(batch: Batch, request: History, *, cached: bool) -> dict[str, Any]:
@@ -58,10 +67,34 @@ def page(batch: Batch, request: History, *, cached: bool) -> dict[str, Any]:
 
 class HistoryCache:
     def __init__(self) -> None:
-        self.lock = asyncio.Lock()
+        self._salt = secrets.token_bytes(32)
+        self.versions: dict[str, object] = {}
         self._policy: Policy | None = None
         self._entries: OrderedDict[Cursor, tuple[Batch, asyncio.TimerHandle]] = OrderedDict()
         self._size = 0
+
+    def signature(self, rows: list[Message]) -> tuple[bytes, ...]:
+        # Проверяем все поля каждой строки текущей страницы, включая правки старых ID
+        return tuple(
+            hashlib.blake2b(row.model_dump_json().encode(), key=self._salt, digest_size=16).digest()
+            for row in rows
+        )
+
+    def verified(self, request: History, signature: tuple[bytes, ...], status: str) -> Batch | None:
+        batch = self.get(request)
+        if batch is None or not signature:
+            return None
+        offset = sum(
+            request.before_id is not None and i >= request.before_id for i, _ in batch.items
+        )
+        end = offset + len(signature)
+        if len(signature) < request.limit and end != len(batch.items):
+            return None
+        if batch.fingerprints[offset:end] != signature:
+            return None
+        if status != batch.status and not (status == "more" and end < len(batch.items)):
+            return None
+        return batch
 
     def _drop(self, key: Cursor) -> None:
         batch, timer = self._entries.pop(key)
@@ -69,6 +102,10 @@ class HistoryCache:
         self._size -= batch.size
 
     def invalidate(self, chat: str | None = None) -> None:
+        if chat is None:
+            self.versions.clear()
+        else:
+            self.versions.pop(chat, None)
         for key in list(self._entries):
             if chat is None or key[0] == chat:
                 self._drop(key)

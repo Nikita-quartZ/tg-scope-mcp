@@ -24,7 +24,7 @@ from tg_scope.transport.local import listen
 
 
 @pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Проверка в браузере")
-@pytest.mark.parametrize("kind", ["voice", "video"])
+@pytest.mark.parametrize("kind", ["voice", "video", "document"])
 async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind):
     # Используем только вымышленные данные. Реальная модель подключается в отдельном локальном прогоне
     real = os.environ.get("TG_SCOPE_TEST_MEDIA")
@@ -33,6 +33,10 @@ async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind
     encoded = base64.b64encode(binary).decode()
     tag = "voice-duration" if kind == "voice" else "message-media-duration"
     markup = f'<div class="message-content"><div class="media-inner"><span class="{tag}">0:07</span></div></div>'
+    if kind == "document":
+        binary = "Макет готов в четверг".encode()
+        encoded = base64.b64encode(binary).decode()
+        markup = '<div class="message-content"><div class="File"><span class="file-title">test.txt</span></div></div>'
     html = WEB_PAGE.replace(
         '<span class="message-title-name">', markup + '<span class="message-title-name">'
     )
@@ -46,7 +50,7 @@ async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind
         const data=Uint8Array.from(atob('BASE64'),c=>c.charCodeAt(0))
         const a=document.createElement('a')
         a.href=URL.createObjectURL(new Blob([data]))
-        a.download="test"
+        a.download="test.txt"
         a.click()
         item.remove()
       }
@@ -81,7 +85,7 @@ async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind
         verify_binding(tmp_path, binding, enroll=True)
         src = WebSource(tab, link, rights, scratch, binding=binding)
         owner = Owner(src, rights, False, web=True)
-        reader = Reading(src, rights)
+        reader = Reading(src, rights, web=True)
         accounts = Accounts(tmp_path)
         accounts.profiles.register(Profile(link.key, link.label, "Telegram Web", owner, reader))
         key = src.key(-42)
@@ -116,37 +120,50 @@ async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind
                 }
                 assert tabs.empty()
                 await owner.change(Change(revision=0, grants={key: "read"}, confirmed=True))
-                history = (await session.call_tool("history", {"chat": key})).structuredContent
-                assert (
-                    history["messages"][-1]["media_type"] == kind
-                    and history["messages"][-1]["duration"] == 7
+                blocked = await session.call_tool("history", {"chat": key})
+                assert blocked.structuredContent["error"] == "web_open_blocked"
+                await owner.change(
+                    Change(revision=1, grants={key: "read"}, confirmed=True, allow_web_open=True)
                 )
-                job = asyncio.create_task(session.call_tool("read_media", query))
-                if kind == "video":
-                    review = await browser.new_page()
-                    await review.goto(await asyncio.wait_for(tabs.get(), 40))
-                    await expect(review.locator("#chat")).to_have_text("Проект")
-                    await expect(review.locator("#identity")).to_contain_text("-42")
-                    await expect(review.locator("#scope")).to_contain_text("№110")
-                    await review.locator("#approve").click()
-                    await expect(review.locator("#question")).to_contain_text("разрешена")
-                    await review.close()
-                result = await job
-                assert not result.isError, result.structuredContent
-                assert tabs.empty()
-                assert "встреч" in result.structuredContent["transcript"].lower()
-                assert "frames" not in result.structuredContent
-                assert any(part.type == "image" for part in result.content) == (kind == "video")
-                assert len(result.content) > 1 if kind == "video" else len(result.content) == 1
-                await owner.change(Change(revision=1, grants={}))
-                page = await browser.new_page()
-                await page.goto(url)
-                await page.locator(".chat").first.click()
-                await page.locator(".transcribe").click()
-                await expect(page.locator(".mediaAnswer")).to_contain_text("встреч", timeout=22000)
-                assert not rights.load().grants
-                assert not list(scratch.iterdir())
-                with pytest.raises(Denied):
-                    await src.recording(owner.chats[key], 112)
+                history = (await session.call_tool("history", {"chat": key})).structuredContent
+                if kind == "document":
+                    assert history["messages"][-1]["media_type"] == "document"
+                    result = await session.call_tool("read_file", {"chat": key, "message_id": 110})
+                    assert result.structuredContent["text"] == "Макет готов в четверг"
+                    assert not list(scratch.iterdir())
+                else:
+                    assert (
+                        history["messages"][-1]["media_type"] == kind
+                        and history["messages"][-1]["duration"] == 7
+                    )
+                    job = asyncio.create_task(session.call_tool("read_media", query))
+                    if kind == "video":
+                        review = await browser.new_page()
+                        await review.goto(await asyncio.wait_for(tabs.get(), 40))
+                        await expect(review.locator("#chat")).to_have_text("Проект")
+                        await expect(review.locator("#identity")).to_contain_text("-42")
+                        await expect(review.locator("#scope")).to_contain_text("№110")
+                        await review.locator("#approve").click()
+                        await expect(review.locator("#question")).to_contain_text("разрешена")
+                        await review.close()
+                    result = await job
+                    assert not result.isError, result.structuredContent
+                    assert tabs.empty()
+                    assert "встреч" in result.structuredContent["transcript"].lower()
+                    assert "frames" not in result.structuredContent
+                    assert any(part.type == "image" for part in result.content) == (kind == "video")
+                    assert len(result.content) > 1 if kind == "video" else len(result.content) == 1
+                    await owner.change(Change(revision=2, grants={}))
+                    page = await browser.new_page()
+                    await page.goto(url)
+                    await page.locator(".chat").first.click()
+                    await page.locator(".transcribe").click()
+                    await expect(page.locator(".mediaAnswer")).to_contain_text(
+                        "встреч", timeout=22000
+                    )
+                    assert not rights.load().grants
+                    assert not list(scratch.iterdir())
+                    with pytest.raises(Denied):
+                        await src.recording(owner.chats[key], 112)
         await browser.close()
         await accounts.close()

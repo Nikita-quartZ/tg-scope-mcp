@@ -85,7 +85,8 @@ async def test_refresh_expiry_and_short_reads(policies, monkeypatch):
     source.fetch.return_value = rows(text="Правка")
     latest = await reader.run(History(chat="product", limit=25))
     assert latest["messages"][0]["text"] == "Правка" and "cached" not in latest
-    assert (await reader.run(LARGE))["cached"]
+    validated = await reader.run(LARGE)
+    assert not validated["cached"] and validated["messages"][0]["text"] == "Правка"
     monkeypatch.setattr(history, "TTL", 0.02)
     fresh = await reader.run(History(chat="product", limit=100, refresh=True))
     assert not fresh["cached"] and fresh["messages"][0]["text"] == "Правка"
@@ -137,7 +138,11 @@ async def test_cache_never_bypasses_rights(policies, event):
 
 async def test_window_limit_does_not_stick(policies):
     source = fake_source()
-    source.fetch.side_effect = [HistoryWindow(rows()[90:]), HistoryWindow(rows())]
+    source.fetch.side_effect = [
+        HistoryWindow(rows()[90:]),
+        HistoryWindow(rows()),
+        HistoryWindow(rows()),
+    ]
     reader = Reading(source, policies)
     first = await reader.run(LARGE)
     assert first["history_status"] == "window_limit" and first["next_before_id"] == 91
@@ -163,7 +168,8 @@ async def test_long_multibyte_rows_resume_without_loss(policies):
         assert cursor == ids[-1] and result["history_status"] == "size_limit"
         assert len(seen) < 110
     assert seen == list(range(110, 0, -1))
-    source.fetch.assert_awaited_once()
+    assert source.fetch.await_count == 4
+    assert source.fetch.await_args_list[0].args[1].before_id is None
 
 
 async def test_memory_limit_evicts_old_pages(policies, monkeypatch):

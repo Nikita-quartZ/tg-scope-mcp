@@ -44,8 +44,10 @@ const narrow = matchMedia("(max-width:740px)")
 function isChanged(key) {
   return draft[key] !== state.grants[key]
 }
+const webChanged = () => state?.web && $("#webOpen").checked !== Boolean(state.allow_web_open)
+$("#webOpen").onchange = () => render()
 function dirtyCount() {
-  return state ? state.chats.filter((c) => isChanged(c.key)).length : 0
+  return state ? state.chats.filter((c) => isChanged(c.key)).length + Number(Boolean(webChanged())) : 0
 }
 function updateActions() {
   const changes = dirtyCount()
@@ -85,6 +87,7 @@ async function api(method, data = {}) {
       throw Error("Не удалось выполнить запрос. Проверь подключение и повтори попытку")
     state = await response.json()
     draft = structuredClone(state.grants)
+    $("#webOpen").checked = Boolean(state.allow_web_open)
     matchSelection()
     $(".logo").title = state.demo ? "Демо-режим" : state.web ? "Telegram Web" : "Telegram API"
     $("#webNotice").hidden = !state.web || !state.chats.length
@@ -199,7 +202,7 @@ function openChat(key) {
   $(".workspace").classList.remove("rights")
   render()
   $("#scroll").scrollTop = 0
-  loadThread()
+  if (!state.web || state.allow_web_open) loadThread()
   if (narrow.matches) $("#back").focus({ preventScroll: true })
   else $('.chat[aria-current="true"]')?.focus({ preventScroll: true })
 }
@@ -307,6 +310,9 @@ function render() {
   const chat = state.chats.find((c) => c.key === selected)
   syncThread(chat)
   $("#webNotice").hidden = !state.web || !chat
+  $("#webStatus").textContent = $("#webOpen").checked
+    ? "Во всех выбранных чатах этого аккаунта Telegram Web может отметить сообщения прочитанными"
+    : "Автоматическое открытие отключено для всего аккаунта. Выбор чатов сохранится. Для фонового чтения подключи Telegram API"
   if (!chat) {
     $(".workspace").classList.remove("detail", "rights")
     panel.append(element("p", "placeholder", "Выбери чат в списке, чтобы настроить доступ для ИИ"))
@@ -360,6 +366,7 @@ function render() {
   const ops = state.legacy[key] || []
   if (
     !state.demo &&
+    (!state.web || state.allow_web_open) &&
     !chat.missing &&
     (saved === "read" || ops.includes("history") || ops.includes("updates")) &&
     !dirtyCount()
@@ -380,10 +387,16 @@ function preview(confirming = false, planned = Boolean(dirtyCount())) {
     : planned
       ? "Доступ после сохранения изменений"
       : "Сейчас ИИ может читать эти чаты"
-  if (confirming && state.web)
+  if (state.web && !((planned && $("#webOpen").checked) || (!planned && state.allow_web_open)))
+    $("#subtitle").textContent = "Выбор чатов сохранён отдельно. Открытие Telegram Web через MCP отключено"
+  if (confirming && state.web && $("#webOpen").checked)
     $("#subtitle").textContent += ". Telegram Web может отметить сообщения прочитанными"
   const content = $("#content")
   content.replaceChildren()
+  if (state.web && webChanged() && planned)
+    content.append(element("p", "", $("#webOpen").checked
+      ? "Разрешить открытие выбранных чатов в Telegram Web для всего аккаунта"
+      : "Не открывать чаты этого аккаунта через MCP"))
   const grants = planned ? draft : state.grants
   for (const chat of state.chats) {
     if (confirming ? !isChanged(chat.key) : !grants[chat.key]) continue
@@ -444,19 +457,24 @@ $("#existing").onclick = () => preview(false, false)
 $("#planned").onclick = () => preview(false, true)
 $("#reset").onclick = () => {
   draft = structuredClone(state.grants)
+  $("#webOpen").checked = Boolean(state.allow_web_open)
   notify()
   render()
 }
 $("#preview").onclick = () => preview()
 $("#close").onclick = () => $("#modal").close()
+function changes() {
+  return { revision: state.revision, grants: draft,
+    ...(state.web ? { allow_web_open: $("#webOpen").checked } : {}) }
+}
 $("#confirm").onclick = () => {
   $("#modal").close()
-  api("save", { revision: state.revision, grants: draft, confirmed: true })
+  api("save", { ...changes(), confirmed: true })
 }
 $("#save").onclick = () => {
   const expanded = Object.keys(draft).some((key) => !state.grants[key])
-  if (!state.demo && expanded) preview(true)
-  else api("save", { revision: state.revision, grants: draft })
+  if (!state.demo && (expanded || (webChanged() && $("#webOpen").checked))) preview(true)
+  else api("save", changes())
 }
 function filterChats(allowed) {
   if (!state || busy) return

@@ -19,6 +19,9 @@ class ChatProtection(Protocol):
 class HistoryWindow(list[Message]):
     """Ограниченная выборка. Короткая страница не доказывает, что история закончилась."""
 
+    gap: bool = False
+    oldest: int | None = None
+
 
 class Reader(Protocol):
     async def fetch(self, chat: Chat, request: Read) -> list[Message]: ...
@@ -27,6 +30,11 @@ class Reader(Protocol):
 @runtime_checkable
 class MessageLookup(Protocol):
     async def by_ids(self, chat: Chat, ids: list[int]) -> list[Message]: ...
+
+
+@runtime_checkable
+class FileSource(Protocol):
+    async def document(self, chat: Chat, message_id: int) -> tuple[Message, bytes]: ...
 
 
 class Catalogue(Reader, Protocol):

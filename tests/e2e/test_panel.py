@@ -272,6 +272,8 @@ async def test_web_login_permissions_read_and_reconnect(media_workspace, tmp_pat
         await expect(page.locator("#webNotice")).to_be_visible()
         await expect(page.locator("#messages .bubble")).to_have_count(0)
         await page.locator("#list .chat").first.click()
+        await expect(page.locator("#messages .bubble")).to_have_count(0)
+        await page.get_by_role("button", name="Показать переписку").click()
         await expect(page.locator("#messages .bubble")).to_have_count(2)
         await expect(page.locator("#messages .own")).to_contain_text("Ответ")
         assert not (await accounts.profiles.run(ListChats()))["chats"]
@@ -282,6 +284,8 @@ async def test_web_login_permissions_read_and_reconnect(media_workspace, tmp_pat
         assert not (await accounts.profiles.run(ListChats()))["chats"]
         await expect(page.get_by_role("switch")).to_have_count(1)
         await page.get_by_role("switch", name="Разрешить ИИ читать этот чат").click()
+        await expect(page.locator("#webOpen")).not_to_be_checked()
+        await page.locator("#webOpen").check()
         await page.locator("#save").click()
         await expect(page.locator("#subtitle")).to_contain_text("прочитанными")
         assert not (await accounts.profiles.run(ListChats()))["chats"]

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from pydantic import Field
@@ -26,6 +26,7 @@ class Conversation(Model):
 
 
 class Change(Model):
+    allow_web_open: bool | None = None
     revision: int
     grants: dict[Key, Literal["read", "legacy"]] = Field(max_length=500)
     confirmed: bool = False
@@ -41,6 +42,7 @@ class Owner:
         self.web = web
         self.chats: dict[str, Chat] = {}
         self.lock = asyncio.Lock()
+        self.invalidate: Callable[[], Awaitable[None]] | None = None
 
     async def view(self) -> dict[str, Any]:
         async with self.lock:
@@ -117,6 +119,7 @@ class Owner:
             "deferred": pending,
             "demo": self.demo,
             "web": self.web,
+            "allow_web_open": policy.allow_web_open,
             "revision": policy.revision,
             "chats": [
                 {
@@ -158,6 +161,11 @@ class Owner:
             current = self.policies.load()
             if current.revision != change.revision:
                 raise Conflict
+            opening = (
+                current.allow_web_open if change.allow_web_open is None else change.allow_web_open
+            )
+            if opening and (not self.web or (not current.allow_web_open and not change.confirmed)):
+                raise Denied
             allowed: dict[str, Grant] = {}
             deferred = self.deferred()
             for key, access in change.grants.items():
@@ -187,9 +195,16 @@ class Owner:
                 raise Conflict
             if valid is not None and not valid():
                 raise Denied
-            updated = Policy(account=current.account, revision=current.revision + 1, grants=allowed)
+            updated = Policy(
+                account=current.account,
+                revision=current.revision + 1,
+                grants=allowed,
+                allow_web_open=opening,
+            )
             if self.web and isinstance(self.policies, DeferredSelection):
                 self.policies.save_selection(updated, deferred.intersection(change.grants))
             else:
                 self.policies.save(updated)
+            if self.invalidate:
+                await self.invalidate()
             return self.snapshot()

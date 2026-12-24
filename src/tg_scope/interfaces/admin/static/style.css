@@ -1762,3 +1762,6 @@ dialog h2 {
   white-space: nowrap;
   font-size: 13px;
 }
+
+#webNotice label { display:flex; gap:8px; align-items:flex-start; font-weight:600; color:var(--ink, #234458); margin-bottom:6px; cursor:pointer }
+#webOpen { flex:none; margin:2px 0 0; accent-color:#168acd; width:16px; height:16px }

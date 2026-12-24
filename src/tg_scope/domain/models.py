@@ -40,6 +40,13 @@ class History(Page):
 class Search(Page):
     op: Literal["search"] = "search"
     query: Term
+    cursor: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{24}$")] | None = None
+
+    @model_validator(mode="after")
+    def single_position(self) -> "Search":
+        if self.cursor and self.before_id is not None:
+            raise ValueError("Укажи одну позицию поиска")
+        return self
 
 
 class Context(Model):
@@ -48,6 +55,7 @@ class Context(Model):
     message_id: Positive
     radius: Annotated[int, Field(ge=1, le=10)] = 4
     mode: Literal["nearby", "thread"] = "nearby"
+    text_offset: Annotated[int, Field(ge=0, le=100000)] = 0
     after_id: Position = 0
 
     @model_validator(mode="after")
@@ -72,6 +80,32 @@ class ReadMedia(Model):
     include_frames: bool = False
 
 
+class ReadFile(Model):
+    op: Literal["read_file"] = "read_file"
+    chat: Key
+    message_id: Positive
+    offset: Annotated[int, Field(ge=0, le=1048576)] = 0
+
+
+class Collect(Model):
+    op: Literal["collect"] = "collect"
+    chats: list[Key] = Field(min_length=1, max_length=32)
+    before_ids: dict[Key, Positive] = Field(default_factory=dict, max_length=32)
+    limit: Annotated[int, Field(ge=1, le=5000)] = 500
+    query: Term | None = None
+    since: Annotated[str, Field(max_length=40)] | None = None
+
+    @model_validator(mode="after")
+    def boundaries(self) -> "Collect":
+        from datetime import datetime
+
+        if len(set(self.chats)) != len(self.chats) or not self.before_ids.keys() <= set(self.chats):
+            raise ValueError("Проверь ключи чатов")
+        if self.since is not None and datetime.fromisoformat(self.since).tzinfo is None:
+            raise ValueError("Нужен часовой пояс")
+        return self
+
+
 class AccessRequest(Model):
     op: Literal["request_access"] = "request_access"
     action: Literal["grant", "revoke"]
@@ -87,7 +121,7 @@ class ModeRequest(Model):
 
 
 type Read = History | Search | Context | Updates
-type Request = ListChats | Read | ReadMedia
+type Request = ListChats | Read | ReadMedia | ReadFile | Collect
 type WireRequest = Annotated[Request | AccessRequest | ModeRequest, Field(discriminator="op")]
 
 
@@ -143,6 +177,7 @@ class Grant(Model):
 
 class Policy(Model):
     account: int
+    allow_web_open: bool = False
     revision: int = 0
     grants: dict[Key, Grant] = Field(default_factory=dict)
 
@@ -171,6 +206,8 @@ type MediaType = Literal[
 ]
 RECORDINGS = frozenset({"voice", "video", "round"})
 MAX_RECORDING = 32 * 1024 * 1024
+MAX_DOCUMENT = 1024 * 1024
+TEXT_SUFFIXES = (".txt", ".csv", ".md", ".tsv", ".json")
 
 
 class Message(Model):
@@ -189,12 +226,19 @@ class Message(Model):
     duration: Annotated[int, Field(ge=0, le=86400)] | None = None
     attachment: bool = False
     media_label: str = ""
+    file_size: int | None = None
+    mime_type: str = ""
+    album_id: str = ""
     edited: bool = False
     truncated: bool = False
 
 
 class Denied(Exception):
     """Клиенту не сообщаем, существует ли скрытый чат."""
+
+
+class WebOpeningBlocked(Exception):
+    """Владелец не разрешил открытие диалога веб-клиентом."""
 
 
 class Conflict(Exception):

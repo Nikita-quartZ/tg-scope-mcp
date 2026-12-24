@@ -42,6 +42,7 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
 
         with workspace(folder):
             accounts = Accounts(folder, open_web=getattr(args, "web_login", False))
+            index = None
             try:
                 if args.demo:
                     policies = FilePolicies(folder, 0)
@@ -62,6 +63,12 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
                             raise Denied
                     broker = accounts.profiles
                     ui = accounts
+                if getattr(args, "pg_socket", None):
+                    from tg_scope.adapters.postgres import PostgresIndex
+
+                    index = PostgresIndex(args.pg_socket, args.pg_port)
+                    await index.start()
+                    broker.db = index
                 reviews = (
                     None
                     if args.command == "serve"
@@ -74,6 +81,8 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
                     else:
                         await panel(ui, reviews=reviews)
             finally:
+                if index:
+                    await index.close()
                 await accounts.close()
 
 
@@ -99,6 +108,14 @@ def main() -> None:
         if cmd == "panel":
             p.add_argument("--web-login", action="store_true", help="Открыть QR при первом входе")
         if cmd != "mcp":
+            p.add_argument(
+                "--pg-socket",
+                type=Path,
+                help="Приватный каталог сокета локального PostgreSQL для временного поиска",
+            )
+            p.add_argument(
+                "--pg-port", type=int, default=5432, help="Номер локального сокета PostgreSQL"
+            )
             p.add_argument(
                 "--reader-uid", type=int, default=os.getuid(), help="UID пользователя MCP"
             )

@@ -4,11 +4,12 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+from tg_scope.application.collect import SearchIndex, collect
 from tg_scope.application.owner import Owner
 from tg_scope.application.ports import FrameCheck
 from tg_scope.application.privacy import safe_label
 from tg_scope.application.reading import Reading
-from tg_scope.domain.models import Denied, ListChats, Request
+from tg_scope.domain.models import Collect, Denied, ListChats, Request
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class Profile:
 
 class Profiles:
     def __init__(self) -> None:
+        self.db: SearchIndex | None = None
         self.items: dict[str, Profile] = {}
 
     def register(self, profile: Profile) -> None:
@@ -35,6 +37,13 @@ class Profiles:
             p.label.casefold() == profile.label.casefold() for p in self.items.values()
         ):
             raise Denied
+
+        async def invalidate() -> None:
+            profile.reading.invalidate()
+            if self.db:
+                await self.db.discard()
+
+        profile.owner.invalidate = invalidate
         self.items[profile.key] = profile
 
     def get(self, key: str) -> Profile:
@@ -51,6 +60,13 @@ class Profiles:
     async def run(
         self, action: Request, *, confirm_frames: FrameCheck | None = None
     ) -> dict[str, Any]:
+        if isinstance(action, Collect):
+
+            def resolve(key: str) -> tuple[Reading, dict[str, str]]:
+                target = self.resolve(key)
+                return target.reading, target.metadata()
+
+            return await collect(action, resolve, self.db)
         if isinstance(action, ListChats):
             rows: list[dict[str, Any]] = []
             snapshot = [(p, p.reading.policies.load()) for p in self.items.values()]

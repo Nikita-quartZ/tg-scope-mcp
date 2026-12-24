@@ -131,12 +131,17 @@ def need_older(rows: dict[int, dict[str, Any]], request: Read) -> bool:
     return False
 
 
+class WindowRows(list[dict[str, Any]]):
+    gap = False
+
+
 async def collect_window(
     page: Page, chat: Chat, request: Read, proof: str, selector: str
 ) -> list[dict[str, Any]]:
     args = {"peer": str(chat.peer_id), "selector": selector, "proof": proof}
     await position_window(page, request, args)
     gathered: dict[int, dict[str, Any]] = {}
+    gap = False
     bulk = isinstance(request, History) and request.bulk
     deadline = monotonic() + (18 if bulk else 8)
     stalled = 0
@@ -149,6 +154,13 @@ async def collect_window(
             snapshot = await page.evaluate(EXTRACT, args)
             if snapshot is None:
                 raise Denied
+            visible = {item["id"] for item in snapshot["rows"]}
+            if visible and gathered and visible.isdisjoint(gathered):
+                # Смена виртуального окна без перекрытия не даёт безопасного курсора за разрывом
+                if len(gathered) > 1:
+                    gap = True
+                    break
+                gathered.clear()
             previous = len(gathered)
             for item in snapshot["rows"]:
                 item["date"] = sent_at(
@@ -169,7 +181,7 @@ async def collect_window(
             if not older or not (snapshot["scrollable"] or trigger):
                 # Стабильный кеш не означает, что Telegram уже показал нужную страницу.
                 # В том числе ждём, если номер пропущен внутри окна или новее его конца
-                settling = target_seen is not None and now - target_seen < 1
+                settling = target_seen is not None and now - target_seen < 1.75
                 partial = (
                     isinstance(request, History)
                     and (bulk or request.before_id is not None)
@@ -215,4 +227,6 @@ async def collect_window(
     finally:
         if resized and original and not page.is_closed():
             await page.set_viewport_size(original)
-    return list(gathered.values())
+    result = WindowRows(gathered.values())
+    result.gap = gap
+    return result

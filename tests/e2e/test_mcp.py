@@ -38,6 +38,8 @@ async def test_tools(path, policies):
                 "list_chats",
                 "request_access",
                 "read_media",
+                "read_file",
+                "collect",
                 "request_client_mode",
                 "history",
                 "context",
@@ -192,6 +194,8 @@ async def test_native_codex_form_without_chat_grant_tools(tmp_path):
         assert set(tools) == {
             "configure_codex",
             "read_media",
+            "read_file",
+            "collect",
             "list_chats",
             "history",
             "context",
@@ -224,6 +228,8 @@ async def test_native_codex_form_without_chat_grant_tools(tmp_path):
             "search",
             "updates",
             "read_media",
+            "read_file",
+            "collect",
             "unrelated",
         }
 
@@ -283,7 +289,7 @@ async def test_history_500_through_mcp(path, policies):
                 ).structuredContent
                 assert data["cached"] is cached and data["next_before_id"] == 101
                 assert [m["id"] for m in data["messages"]] == list(range(600, 100, -1))
-            assert source.fetch.await_count == 2
+            assert source.fetch.await_count == 3
             policies.save(Policy(account=0, revision=1))
             denied = await session.call_tool("history", args)
             assert denied.structuredContent == {"error": "access_denied"}

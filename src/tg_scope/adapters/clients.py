@@ -18,7 +18,7 @@ from tg_scope.domain.models import Conflict, Denied, Model, ModeRequest
 
 GROUPS = {
     "listing": ("list_chats",),
-    "reading": ("history", "search", "context", "updates", "read_media"),
+    "reading": ("history", "search", "context", "updates", "read_media", "collect", "read_file"),
     "changes": ("request_access", "request_client_mode"),
 }
 type Group = Literal["listing", "reading", "changes"]
@@ -148,6 +148,9 @@ class ClientSettings:
         )
 
     def codex_media_ready(self) -> bool:
+        return self.codex_tool_ready("read_media")
+
+    def codex_tool_ready(self, name: str) -> bool:
         """Старые запреты и запросы подтверждения действуют до обновления группы чтения"""
         path = self.paths["codex"]
         if not path.exists():
@@ -156,19 +159,19 @@ class ClientSettings:
             self.version(path)
             server = tomlkit.parse(path.read_text()).get("mcp_servers", {}).get("tg-scope", {})
             blocked = set(strings(server.get("disabled_tools", [])))
-            if "read_media" in blocked or not server.get("enabled", True):
+            if name in blocked or not server.get("enabled", True):
                 return False
             if "enabled_tools" in server:
-                return "read_media" in strings(server["enabled_tools"])
+                return name in strings(server["enabled_tools"])
             tools = server.get("tools", {})
-            if "read_media" in tools:
+            if name in tools:
                 return True
-            legacy = set(GROUPS["reading"]) - {"read_media"}
-            if legacy <= blocked:
+            legacy = {"history", "search", "context", "updates"}
+            if legacy & blocked:
                 return False
             if server.get("default_tools_approval_mode") == "prompt":
                 return True
-            return not all(tools.get(name, {}).get("approval_mode") == "prompt" for name in legacy)
+            return not any(tools.get(old, {}).get("approval_mode") == "prompt" for old in legacy)
         except Exception:
             return False
 
