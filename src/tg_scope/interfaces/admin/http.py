@@ -1,4 +1,5 @@
 import asyncio
+import os
 import secrets
 import socket
 import webbrowser
@@ -40,6 +41,13 @@ def reopen_panel(folder: Path) -> bool:
     """Повторное открытие через тот же маршрут, что и кнопка обновления, без передачи ключа"""
     try:
         port = PanelAddress.model_validate_json(read_private(folder / "panel.ready")).port
+    except (OSError, ValidationError):
+        return False
+    return _reopen_port(port)
+
+
+def _reopen_port(port: int) -> bool:
+    try:
         connection = HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             connection.request(
@@ -62,7 +70,7 @@ def reopen_panel(folder: Path) -> bool:
                 return True
         finally:
             connection.close()
-    except (OSError, HTTPException, ValidationError):
+    except (OSError, HTTPException):
         return False
     return False
 
@@ -249,11 +257,33 @@ def application(
     )
 
 
-async def panel(owner: Owner | Accounts | None, *, reviews: Reviews | None = None) -> None:
+async def menu_commands(fd: int, server: uvicorn.Server, port: int) -> None:
+    """Закрытие канала при выходе или сбое приложения останавливает и службу"""
+    loop = asyncio.get_running_loop()
+    pending = asyncio.Event()
+    while True:
+        loop.add_reader(fd, pending.set)
+        try:
+            await pending.wait()
+        finally:
+            loop.remove_reader(fd)
+        pending.clear()
+        commands = os.read(fd, 4096)
+        if not commands:
+            server.should_exit = True
+            return
+        if not commands.strip(b"O") and server.started:
+            await asyncio.to_thread(_reopen_port, port)
+
+
+async def panel(
+    owner: Owner | Accounts | None,
+    *,
+    reviews: Reviews | None = None,
+    control_fd: int | None = None,
+) -> None:
     token = secrets.token_urlsafe(32)
     ready = asyncio.Event()
-    if isinstance(owner, Accounts):
-        await asyncio.to_thread((owner.folder / "panel.ready").unlink, missing_ok=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         host = f"127.0.0.1:{sock.getsockname()[1]}"
@@ -276,13 +306,18 @@ async def panel(owner: Owner | Accounts | None, *, reviews: Reviews | None = Non
         async def launch() -> None:
             while not server.started:  # noqa: ASYNC110
                 await asyncio.sleep(0.05)
+            if server.should_exit:
+                return
             url = f"http://{host}/#{token}"
-            print("Панель доступна 30 минут. Для остановки нажми Ctrl+C", flush=True)
+            if control_fd is None:
+                print("Панель доступна 30 минут. Для остановки нажми Ctrl+C", flush=True)
             if not await asyncio.to_thread(webbrowser.open, url):
                 print(
                     "Не удалось открыть панель. Проверь браузер по умолчанию и перезапусти TG Scope",
                     flush=True,
                 )
+                if control_fd is not None:
+                    raise OSError("Не удалось открыть панель")
                 server.should_exit = True
                 return
             await ready.wait()
@@ -299,9 +334,16 @@ async def panel(owner: Owner | Accounts | None, *, reviews: Reviews | None = Non
 
         async with asyncio.TaskGroup() as group:
             opening = group.create_task(launch())
+            controls = None
+            if control_fd is not None:
+                controls = group.create_task(
+                    menu_commands(control_fd, server, sock.getsockname()[1])
+                )
             try:
                 await server.serve(sockets=[sock])
             finally:
                 opening.cancel()
+                if controls:
+                    controls.cancel()
                 if isinstance(owner, Accounts):
                     await asyncio.to_thread((owner.folder / "panel.ready").unlink, missing_ok=True)

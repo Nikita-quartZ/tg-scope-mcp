@@ -4,6 +4,7 @@ import fcntl
 import getpass
 import logging
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -32,6 +33,9 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
                 if await asyncio.to_thread(reopen_panel, folder):
                     return
             raise
+        # Старая отметка не должна показывать готовность во время восстановления профилей
+        if not getattr(args, "demo", False):
+            await asyncio.to_thread((folder / "panel.ready").unlink, missing_ok=True)
         if args.command == "login":
             from tg_scope.adapters.telegram import login
 
@@ -79,7 +83,8 @@ async def run(args: argparse.Namespace, folder: Path, path: Path) -> None:
                         print("Служба чтения запущена", flush=True)
                         await asyncio.Event().wait()
                     else:
-                        await panel(ui, reviews=reviews)
+                        control = sys.stdin.fileno() if getattr(args, "menu_bar", False) else None
+                        await panel(ui, reviews=reviews, control_fd=control)
             finally:
                 if index:
                     await index.close()
@@ -106,6 +111,7 @@ def main() -> None:
                 "--codex", action="store_true", help="Настройки через встроенную форму Codex"
             )
         if cmd == "panel":
+            p.add_argument("--menu-bar", action="store_true", help=argparse.SUPPRESS)
             p.add_argument("--web-login", action="store_true", help="Открыть QR при первом входе")
         if cmd != "mcp":
             p.add_argument(
@@ -120,6 +126,9 @@ def main() -> None:
                 "--reader-uid", type=int, default=os.getuid(), help="UID пользователя MCP"
             )
     args = parser.parse_args()
+    if args.command == "panel" and args.menu_bar:
+        if args.demo or not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+            parser.error("Управление из меню доступно только через канал приложения TG Scope")
     folder = BASE / ("demo" if getattr(args, "demo", False) else "live")
     path = getattr(args, "socket", None) or folder / "read.sock"
     if args.command == "mcp":

@@ -21,3 +21,5 @@ state/
 .telegram/
 *.vault
 *.lock.tmp
+
+/TG Scope.app/

@@ -52,7 +52,7 @@ $("#refreshPanel").onclick = async () => {
       report("Подожди 10 секунд и повтори попытку", true)
     } else throw Error()
   } catch {
-    report("Нет связи с панелью. Запусти TG Scope.command на Mac", true)
+    report("Нет связи с панелью. Запусти TG Scope заново или открой панель из строки меню Mac", true)
   } finally {
     button.disabled = false
   }
