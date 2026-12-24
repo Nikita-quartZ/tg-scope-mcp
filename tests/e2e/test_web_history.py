@@ -6,7 +6,7 @@ from playwright.async_api import async_playwright
 from tests.e2e.test_panel import WEB_PAGE
 from tg_scope.adapters.web import URL, LiveRights, WebLink, WebSource
 from tg_scope.application.reading import Reading
-from tg_scope.domain.models import Chat, Denied, Grant, History, Policy
+from tg_scope.domain.models import Chat, Context, Denied, Grant, History, Policy
 
 pytestmark = pytest.mark.skipif(not os.getenv("BROWSER_TESTS"), reason="Проверка в браузере")
 WINDOW = (
@@ -48,6 +48,23 @@ list.addEventListener("scroll",()=>{
 )
 
 
+def web_reader(tab):
+    link = WebLink(key="c" * 24, label="Пример")
+    rights = LiveRights(link)
+    source = WebSource(tab, link, rights)
+    key = source.key(-42)
+    chat = Chat(key=key, title="Проект", kind="group", peer_id=-42)
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={key: Grant(chat=chat, rights="read")},
+        )
+    )
+    reader = Reading(source, rights)
+    return reader, key
+
+
 @pytest.mark.parametrize("mode", ["pages", "wrong_peer", "partial", "retry"])
 async def test_web_history_scroll_and_attachment_metadata(mode):
     async with async_playwright() as p:
@@ -74,19 +91,7 @@ let loaded=false""",
             "**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=html)
         )
         await tab.goto(URL)
-        link = WebLink(key="c" * 24, label="Пример")
-        rights = LiveRights(link)
-        source = WebSource(tab, link, rights)
-        key = source.key(-42)
-        chat = Chat(key=key, title="Проект", kind="group", peer_id=-42)
-        rights.save(
-            Policy(
-                account=rights.policy.account,
-                revision=1,
-                grants={key: Grant(chat=chat, rights="read")},
-            )
-        )
-        reader = Reading(source, rights)
+        reader, key = web_reader(tab)
         request = History(chat=key, limit=25)
         if mode == "wrong_peer":
             with pytest.raises(Denied):
@@ -125,4 +130,122 @@ let loaded=false""",
                     assert poll["media_type"] == "poll"
                 request = History(chat=key, limit=25, before_id=expected)
             assert ids == list(range(60, 0, -1))
+        await browser.close()
+
+
+DELAYED = (
+    WEB_PAGE
+    + """
+<script>
+if(location.hash==="#-42") {
+    const count=Number(sessionStorage.attempts||0)+1
+    sessionStorage.attempts=count
+    const list=document.querySelector(".MessageList")
+    function render(start,end) {
+        const rows=[]
+        for(let id=start;id<=end;id++){
+            const reply=id===39?' data-reply-to-message-id="30"':id===40?' data-reply-to-message-id="39"':''
+            rows.push('<div class="Message" data-message-id="'+id+'"'+reply+'><div class="text-content">Тест '+id+'</div></div>')
+        }
+        list.innerHTML=rows.join("")
+    }
+    INITIAL
+    LOAD
+}
+</script>
+"""
+)
+
+
+@pytest.mark.parametrize(
+    ("mode", "initial", "load", "attempts"),
+    [
+        ("history", "render(41,60)", "setTimeout(()=>render(1,60),1400)", 1),
+        ("history", "render(36,60)", "setTimeout(()=>render(1,60),1400)", 1),
+        (
+            "history",
+            "render(41,60)",
+            """setTimeout(()=>{
+                list.style="height:130px;overflow-y:auto"
+                list.scrollTop=list.scrollHeight
+                list.onscroll=()=>{if(list.scrollTop===0)render(1,60)}
+            },1800)""",
+            1,
+        ),
+        (
+            "thread",
+            "render(60,60)",
+            """setTimeout(()=>{
+                render(41,60)
+                list.style="height:130px;overflow-y:auto"
+                list.scrollTop=list.scrollHeight
+                list.onscroll=()=>{if(list.scrollTop===0)render(1,60)}
+            },4800)""",
+            1,
+        ),
+        (
+            "thread",
+            """render(41,60)
+            list.insertAdjacentHTML("afterbegin",'<div class="backwards-trigger"></div>')
+            list.style="height:130px;overflow-y:auto"
+            list.scrollTop=list.scrollHeight""",
+            """list.onscroll=()=>{
+                if(list.scrollTop===0){
+                    list.onscroll=null
+                    setTimeout(()=>render(1,60),4900)
+                }
+            }""",
+            1,
+        ),
+        ("thread", "render(41,60)", "setTimeout(()=>render(1,60),1400)", 1),
+        ("thread", "render(1,20)", "setTimeout(()=>render(1,60),1400)", 1),
+        ("thread", "render(31,60)", "setTimeout(()=>render(1,60),1400)", 1),
+        (
+            "thread",
+            """render(1,60)
+            list.querySelector('[data-message-id="39"]').remove()""",
+            "setTimeout(()=>render(1,60),1400)",
+            1,
+        ),
+        (
+            "thread",
+            """render(1,60)
+            list.querySelector('[data-message-id="39"]').removeAttribute('data-reply-to-message-id')""",
+            "setTimeout(()=>render(1,60),1400)",
+            1,
+        ),
+        ("history", "render(41,60)", "if(count===2)render(1,60)", 2),
+        ("thread", "render(41,60)", "if(count===2)render(1,60)", 2),
+        (
+            "missing",
+            """render(1,60)
+            list.querySelector('[data-message-id="39"]').classList.add('is-protected')""",
+            "",
+            2,
+        ),
+    ],
+)
+async def test_wait_for_requested_messages_within_one_call(mode, initial, load, attempts):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(channel=os.getenv("BROWSER_CHANNEL"))
+        tab = await browser.new_page()
+        html = DELAYED.replace("INITIAL", initial).replace("LOAD", load)
+        await tab.route(
+            "**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=html)
+        )
+        await tab.goto(URL)
+        reader, key = web_reader(tab)
+        if mode == "history":
+            result = await reader.run(History(chat=key, limit=25, before_id=41))
+            assert [m["id"] for m in result["messages"]] == list(range(40, 15, -1))
+            assert result["next_before_id"] == 16
+        else:
+            result = await reader.run(Context(chat=key, mode="thread", message_id=39))
+            if mode == "missing":
+                assert result["messages"] == []
+                assert result["context_status"] == "window_limit"
+            else:
+                assert [m["id"] for m in result["messages"]] == [30, 39, 40]
+                assert result["ancestry"] == "root"
+        assert await tab.evaluate("Number(sessionStorage.attempts)") == attempts
         await browser.close()

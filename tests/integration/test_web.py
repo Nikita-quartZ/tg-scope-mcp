@@ -446,3 +446,50 @@ async def test_twenty_one_history_calls_after_temporary_failure(tmp_path, monkey
             assert len((await call(sock, ListChats()))["chats"]) == 21
             assert (await call(sock, History(chat="another"))) == {"error": "access_denied"}
             assert checks == 45 and source.page.goto.await_count == 2
+
+
+@pytest.mark.parametrize("event", ["revoke", "cancel", "mismatch", "timeout"])
+async def test_web_window_retry_respects_identity_and_policy(event, tmp_path, monkeypatch):
+    from tg_scope.adapters.web_identity import Binding, verify_binding
+    from tg_scope.domain.models import Context, Grant, Policy
+
+    binding = Binding(profile=LINK.key, account="a" * 32)
+    verify_binding(tmp_path, binding, enroll=True)
+    rights = LiveRights(LINK, tmp_path)
+    chat = Chat(key=rights.key(45), peer_id=45, title="Пример", kind="user")
+    rights.save(
+        Policy(
+            account=rights.policy.account,
+            revision=1,
+            grants={chat.key: Grant(chat=chat, rights="read")},
+        )
+    )
+    source = WebSource(stub_page(), LINK, rights, binding=binding)
+    source.page.goto = AsyncMock()
+    changed = binding.model_copy(update={"account": "b" * 32})
+    identify = AsyncMock(
+        side_effect=[binding, binding, changed if event == "mismatch" else binding]
+    )
+    monkeypatch.setattr("tg_scope.adapters.web.identify", identify)
+
+    async def fetch(chat, request):
+        await source.start_verified()
+        if event == "timeout" and identify.await_count == 1:
+            raise TimeoutError
+        await source.verify_owner()
+        if event == "revoke":
+            rights.save(Policy(account=rights.policy.account, revision=2))
+        if event == "cancel":
+            raise asyncio.CancelledError
+        return []
+
+    source._messages = AsyncMock(side_effect=fetch)
+    reader = Reading(source, rights)
+    request = Context(chat=chat.key, mode="thread", message_id=39)
+    if event == "timeout":
+        assert (await reader.run(request))["messages"] == []
+    else:
+        with pytest.raises(asyncio.CancelledError if event == "cancel" else Denied):
+            await reader.run(request)
+    assert source._messages.await_count == (2 if event in {"mismatch", "timeout"} else 1)
+    assert rights.enabled == (event != "mismatch")

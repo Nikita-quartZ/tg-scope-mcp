@@ -18,7 +18,7 @@ from pydantic import Field
 from tg_scope.adapters import recognition
 from tg_scope.adapters import scratch as media_work
 from tg_scope.adapters.storage import private_directory, read_private, write_private
-from tg_scope.adapters.web_history import collect_window
+from tg_scope.adapters.web_history import collect_window, missing_target
 from tg_scope.adapters.web_identity import DIALOGS, Binding, identify, verify_binding
 from tg_scope.application.owner import Owner
 from tg_scope.application.ports import HistoryWindow
@@ -420,13 +420,20 @@ class WebSource:
 
     async def fetch(self, chat: Chat, request: Read) -> list[Message]:
         async with self.lock:
+            policy = self.rights.load()
             try:
-                return await self._messages(chat, request)
+                rows = await self._messages(chat, request)
+                if not missing_target({row.id for row in rows}, request):
+                    return rows
             except (BrowserError, TimeoutError):
                 if self.binding is None:
                     raise
                 self.reset_needed = True
-                return await self._messages(chat, request)
+            # Одна общая повторная попытка для сбоя браузера или незагруженной цели.
+            # Новый документ проходит полную проверку. Результаты двух чтений не смешиваем
+            if not self.rights.enabled or self.rights.load() != policy:
+                raise Denied
+            return await self._messages(chat, request)
 
     async def recording(self, chat: Chat, message_id: int) -> tuple[Message, bytes]:
         async with self.lock:
@@ -536,7 +543,7 @@ class WebSource:
                 item["sender"] = (
                     "Я" if item["mine"] else chat.title if chat.kind == "user" else "Без имени"
                 )
-        results: list[Message] = HistoryWindow() if isinstance(request, History) else []
+        results: list[Message] = HistoryWindow() if isinstance(request, (History, Context)) else []
         for item in data:
             author = item.pop("author")
             hint = " ".join(item.pop("hint").split())

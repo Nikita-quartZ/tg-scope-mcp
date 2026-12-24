@@ -96,6 +96,12 @@ class Reading:
         if isinstance(action, Search):
             items = [m for m in items if m.id not in hidden]
         result = {"chat": action.chat}
+        if (
+            isinstance(rows, HistoryWindow)
+            and isinstance(action, Context)
+            and action.message_id not in index
+        ):
+            result["context_status"] = "window_limit"
         if isinstance(action, Updates):
             items = [m for m in items if m.id > action.after_id][: action.limit]
             result["next_after_id"] = items[-1].id if items else action.after_id

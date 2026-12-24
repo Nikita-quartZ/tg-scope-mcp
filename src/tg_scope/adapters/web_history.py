@@ -1,6 +1,7 @@
 """Постраничное чтение виртуального списка только в подтверждённом чате."""
 
 import asyncio
+from collections.abc import Collection
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -20,12 +21,34 @@ SCROLL = """({peer,proof,reset})=>{
 }"""
 
 
+def missing_target(ids: Collection[int], request: Read) -> bool:
+    if isinstance(request, Context):
+        return request.message_id not in ids
+    if isinstance(request, History) and request.before_id is not None and request.before_id > 1:
+        return not ids or min(ids) >= request.before_id
+    return False
+
+
+def missing_parent(rows: dict[int, dict[str, Any]], request: Read) -> int | None:
+    if not isinstance(request, Context) or request.mode != "thread":
+        return None
+    row = rows.get(request.message_id)
+    for _ in range(request.radius):
+        if not row or not (parent := row["reply_to"]):
+            return None
+        row = rows.get(parent)
+        if row is None:
+            return int(parent)
+    return None
+
+
 def need_older(rows: dict[int, dict[str, Any]], request: Read) -> bool:
     if not rows or min(rows) == 1:
         return False
     if isinstance(request, History):
         return (
-            sum(request.before_id is None or key < request.before_id for key in rows)
+            request.before_id != 1
+            and sum(request.before_id is None or key < request.before_id for key in rows)
             < request.limit
         )
     if isinstance(request, Context):
@@ -45,6 +68,8 @@ async def collect_window(
     gathered: dict[int, dict[str, Any]] = {}
     deadline = monotonic() + 8
     stalled = 0
+    waiting_since: float | None = None
+    target_seen: float | None = None
     original = page.viewport_size
     resized = False
     try:
@@ -52,19 +77,47 @@ async def collect_window(
             snapshot = await page.evaluate(EXTRACT, args)
             if snapshot is None:
                 raise Denied
-            previous = min(gathered, default=2**31)
+            previous = len(gathered)
             for item in snapshot["rows"]:
                 item["date"] = sent_at(
                     item.pop("stamp"), item["day"], item["date"], snapshot["zone"]
                 )
                 gathered[item["id"]] = item
-            if not need_older(gathered, request):
+            now = monotonic()
+            if now >= deadline or len(gathered) >= 500:
                 break
             trigger = snapshot["trigger"]
-            if not snapshot["scrollable"] and not trigger:
-                break
-            stalled = stalled + 1 if min(gathered) >= previous else 0
-            if stalled >= (8 if trigger else 4) or monotonic() >= deadline or len(gathered) >= 500:
+            parent = missing_parent(gathered, request)
+            older = need_older(gathered, request) or (parent is not None and parent < min(gathered))
+            missing = missing_target(gathered.keys(), request)
+            if isinstance(request, Context) and request.mode == "thread" and not missing:
+                # Блоки цитат появляются позже самих строк, иногда без изменения их номеров
+                if target_seen is None:
+                    target_seen = now
+            if not older or not (snapshot["scrollable"] or trigger):
+                # Стабильный кеш не означает, что Telegram уже показал нужную страницу.
+                # В том числе ждём, если номер пропущен внутри окна или новее его конца
+                settling = target_seen is not None and now - target_seen < 1
+                partial = isinstance(request, History) and request.before_id is not None and older
+                # При смене диалога Telegram иногда несколько секунд показывает
+                # лишь последнюю строку без маркера загрузки и без прокрутки
+                initial = len(gathered) <= 1 and (
+                    missing or (isinstance(request, History) and older)
+                )
+                if not (missing or parent is not None or settling or partial or initial):
+                    break
+                if waiting_since is None or len(gathered) > previous:
+                    waiting_since = now
+                if now - waiting_since >= (6 if initial else 2):
+                    break
+                await asyncio.sleep(0.5 if initial else 0.25)
+                continue
+            # Если прокрутка стала доступна с задержкой, даём ей полный набор попыток
+            stalled = stalled + 1 if waiting_since is None and len(gathered) == previous else 0
+            waiting_since = None
+            # Сеть может ответить уже после второго срабатывания верхнего маркера
+            stall_limit = (8 if trigger else 4) + (4 if missing else 0)
+            if stalled >= stall_limit:
                 break
             if trigger and stalled in (2, 5):
                 # В коротком окне верхний маркер может всё время оставаться в области

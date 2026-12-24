@@ -84,7 +84,7 @@ def server(path: Path, *, codex: bool = False) -> FastMCP:
         mode: Literal["nearby", "thread"] = "nearby",
         after_id: int = 0,
     ) -> dict[str, Any]:
-        """nearby возвращает соседние сообщения. Для вопроса «кому ответили и что решили» передай mode=thread. В messages будут только исходные сообщения, выбранное и прямые ответы по порядку. radius от 1 до 10 задаёт глубину и число ответов. Для следующей страницы ответов используй after_id=next_after_id. В Telegram Web видна только загруженная часть чата."""
+        """nearby возвращает соседние сообщения. Для вопроса «кому ответили и что решили» передай mode=thread. В messages будут только исходные сообщения, выбранное и прямые ответы по порядку. radius от 1 до 10 задаёт глубину и число ответов. Для следующей страницы ответов используй after_id=next_after_id. В Telegram Web видна только загруженная часть чата. context_status=window_limit означает, что выбранное сообщение не загрузилось. Не делай вывод об отсутствии ответов."""
         return await call(
             path,
             Context(chat=chat, message_id=message_id, radius=radius, mode=mode, after_id=after_id),
