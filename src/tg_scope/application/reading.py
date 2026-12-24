@@ -165,7 +165,7 @@ class Reading:
                         "start_after": g.start_after,
                         "can_read_file": g.rights == "read" and isinstance(self.source, FileSource),
                         **(
-                            {"web_open_allowed": policy.allow_web_open, "may_mark_read": True}
+                            {"web_open_allowed": key in policy.web_open_keys, "may_mark_read": True}
                             if self.web
                             else {}
                         ),
@@ -179,7 +179,7 @@ class Reading:
         grant = policy.grants.get(action.chat)
         if not grant:
             raise Denied
-        if self.web and not policy.allow_web_open:
+        if self.web and action.chat not in policy.web_open_keys:
             raise WebOpeningBlocked
         if isinstance(action, (ReadMedia, ReadFile)):
             if grant.rights != "read":

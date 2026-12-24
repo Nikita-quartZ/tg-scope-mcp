@@ -123,7 +123,7 @@ async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind
                 blocked = await session.call_tool("history", {"chat": key})
                 assert blocked.structuredContent["error"] == "web_open_blocked"
                 await owner.change(
-                    Change(revision=1, grants={key: "read"}, confirmed=True, allow_web_open=True)
+                    Change(revision=1, grants={key: "read"}, confirmed=True, web_open_keys=[key])
                 )
                 history = (await session.call_tool("history", {"chat": key})).structuredContent
                 if kind == "document":
@@ -157,6 +157,8 @@ async def test_media_browser_to_mcp(media_workspace, tmp_path, monkeypatch, kind
                     page = await browser.new_page()
                     await page.goto(url)
                     await page.locator(".chat").first.click()
+                    await expect(page.locator(".transcribe")).to_have_count(0)
+                    await page.get_by_role("button", name="Показать переписку").click()
                     await page.locator(".transcribe").click()
                     await expect(page.locator(".mediaAnswer")).to_contain_text(
                         "встреч", timeout=22000

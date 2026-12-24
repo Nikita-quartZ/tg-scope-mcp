@@ -63,7 +63,7 @@ async def scan(
     grant = policy.grants.get(key)
     if not grant or grant.rights != "read":
         raise Denied
-    if reader.web and not policy.allow_web_open:
+    if reader.web and key not in policy.web_open_keys:
         raise WebOpeningBlocked
     chat = grant.chat
     source = reader.source

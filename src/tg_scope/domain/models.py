@@ -177,7 +177,7 @@ class Grant(Model):
 
 class Policy(Model):
     account: int
-    allow_web_open: bool = False
+    web_open_keys: frozenset[Key] = Field(default_factory=frozenset, max_length=500)
     revision: int = 0
     grants: dict[Key, Grant] = Field(default_factory=dict)
 

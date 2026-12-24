@@ -286,6 +286,12 @@ async def test_web_login_permissions_read_and_reconnect(media_workspace, tmp_pat
         await page.get_by_role("switch", name="Разрешить ИИ читать этот чат").click()
         await expect(page.locator("#webOpen")).not_to_be_checked()
         await page.locator("#webOpen").check()
+        # Выбор другого чата не должен переносить в него разрешение Web
+        await page.locator("#list .chat").last.click()
+        await expect(page.locator("#webOpen")).not_to_be_checked()
+        await expect(page.locator("#webOpen")).to_be_disabled()
+        await page.locator("#list .chat").first.click()
+        await expect(page.locator("#webOpen")).to_be_checked()
         await page.locator("#save").click()
         await expect(page.locator("#subtitle")).to_contain_text("прочитанными")
         assert not (await accounts.profiles.run(ListChats()))["chats"]
@@ -298,6 +304,7 @@ async def test_web_login_permissions_read_and_reconnect(media_workspace, tmp_pat
         rows = (await profiles.run(ListChats()))["chats"]
         assert len(rows) == 1 and rows[0]["title"] == "Проект"
         assert rows[0]["scope"] == "web_window"
+        assert rows[0]["web_open_allowed"] is True
         key = rows[0]["chat"]
         messages = (await profiles.run(History(chat=key)))["messages"]
         assert [m["text"] for m in messages] == ["Ответ", "Проверка"]

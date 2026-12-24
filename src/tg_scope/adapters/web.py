@@ -60,7 +60,11 @@ class WebLink(Model):
 
 
 class Selection(Model):
-    allow_web_open: bool = False
+    # Старое разрешение переводим в список только ранее выбранных чатов
+    allow_web_open: bool = Field(default=False, exclude=True)
+    web_open_keys: list[Annotated[str, Field(pattern="^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=500
+    )
     profile: str = Field(pattern="^[a-f0-9]{24}$")
     revision: int = Field(ge=0)
     keys: list[Annotated[str, Field(pattern="^[a-f0-9]{32}$")]] = Field(max_length=500)
@@ -77,7 +81,9 @@ class LiveRights:
         self.policy = Policy(
             account=int(link.key, 16),
             revision=self.saved.revision,
-            allow_web_open=self.saved.allow_web_open,
+            web_open_keys=frozenset(
+                self.saved.keys if self.saved.allow_web_open else self.saved.web_open_keys
+            ),
         )
         self.enabled = True
 
@@ -88,7 +94,13 @@ class LiveRights:
             except FileNotFoundError:
                 pass
             else:
-                if data.profile != self.profile or len(set(data.keys)) != len(data.keys):
+                if (
+                    data.profile != self.profile
+                    or len(set(data.keys)) != len(data.keys)
+                    or not set(data.web_open_keys) <= set(data.keys)
+                    or len(set(data.web_open_keys)) != len(data.web_open_keys)
+                    or (data.allow_web_open and data.web_open_keys)
+                ):
                     raise Denied
                 return data
         return Selection(profile=self.profile, revision=0, keys=[])
@@ -110,7 +122,7 @@ class LiveRights:
         if active != self.policy.grants:
             self.policy = Policy(
                 account=self.policy.account,
-                allow_web_open=self.policy.allow_web_open,
+                web_open_keys=self.policy.web_open_keys,
                 revision=self.policy.revision + 1,
                 grants=active,
             )
@@ -125,6 +137,8 @@ class LiveRights:
         self.save_selection(policy, set())
 
     def save_selection(self, policy: Policy, pending: set[str]) -> None:
+        if not policy.web_open_keys <= pending.union(policy.grants):
+            raise Denied
         if not pending <= self.pending or len(pending) + len(policy.grants) > 500:
             raise Denied
         if not self.enabled or self.policy.account != policy.account:
@@ -143,7 +157,7 @@ class LiveRights:
             updated = Selection(
                 profile=self.profile,
                 revision=policy.revision,
-                allow_web_open=policy.allow_web_open,
+                web_open_keys=sorted(policy.web_open_keys),
                 keys=sorted(pending.union(policy.grants)),
             )
             write_private(self.path, updated)

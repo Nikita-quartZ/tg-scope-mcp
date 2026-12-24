@@ -14,6 +14,7 @@ const token = (() => {
 const kinds = { group: "Группа", user: "Личный чат", channel: "Канал" }
 let state,
   draft,
+  webDraft = new Set(),
   selected,
   onlyAllowed = false,
   busy = false
@@ -42,12 +43,17 @@ function notify(text = "", error = false) {
 }
 const narrow = matchMedia("(max-width:740px)")
 function isChanged(key) {
-  return draft[key] !== state.grants[key]
+  return draft[key] !== state.grants[key] || (state.web && webDraft.has(key) !== state.web_open_keys.includes(key))
 }
-const webChanged = () => state?.web && $("#webOpen").checked !== Boolean(state.allow_web_open)
-$("#webOpen").onchange = () => render()
+const addsWebAccess = () => state.web && [...webDraft].some((key) => !state.web_open_keys.includes(key))
+$("#webOpen").onchange = () => {
+  if (!state?.web || !selected || !draft[selected]) return
+  if ($("#webOpen").checked) webDraft.add(selected)
+  else webDraft.delete(selected)
+  render()
+}
 function dirtyCount() {
-  return state ? state.chats.filter((c) => isChanged(c.key)).length + Number(Boolean(webChanged())) : 0
+  return state ? state.chats.filter((c) => isChanged(c.key)).length : 0
 }
 function updateActions() {
   const changes = dirtyCount()
@@ -87,7 +93,7 @@ async function api(method, data = {}) {
       throw Error("Не удалось выполнить запрос. Проверь подключение и повтори попытку")
     state = await response.json()
     draft = structuredClone(state.grants)
-    $("#webOpen").checked = Boolean(state.allow_web_open)
+    webDraft = new Set(state.web_open_keys)
     matchSelection()
     $(".logo").title = state.demo ? "Демо-режим" : state.web ? "Telegram Web" : "Telegram API"
     $("#webNotice").hidden = !state.web || !state.chats.length
@@ -146,7 +152,8 @@ function identity(chat, target, large = false) {
   title.dir = "auto"
   title.title = chat.title
   if (!large && chat.kind !== "user") title.prepend(icon(chat.kind))
-  if (!large && !chat.deferred && state.grants[chat.key] && !isChanged(chat.key)) {
+  const canOpen = !state.web || state.web_open_keys.includes(chat.key)
+  if (!large && !chat.deferred && state.grants[chat.key] && canOpen && !isChanged(chat.key)) {
     const indicator = icon("eye")
     indicator.classList.add("canRead")
     title.prepend(indicator)
@@ -159,18 +166,18 @@ function identity(chat, target, large = false) {
       : kinds[chat.kind]
   const sub = element("small", "", !large && chat.preview ? chat.preview : kind)
   if (!large && isChanged(chat.key)) {
-    sub.textContent = draft[chat.key] ? "Открыть после сохранения" : "Закрыть после сохранения"
+    sub.textContent = draft[chat.key] && (!state.web || webDraft.has(chat.key)) ? "Открыть после сохранения" : "Закрыть после сохранения"
     sub.classList.add("changed")
   }
   if (large) {
     const status = isChanged(chat.key)
       ? "Не сохранено"
-      : chat.deferred
+      : chat.deferred || (saved && !canOpen)
         ? "Чтение приостановлено"
         : saved
           ? "Доступ открыт"
           : "Доступ закрыт"
-    const statusClass = isChanged(chat.key) ? "changed" : saved && !chat.deferred ? "granted" : ""
+    const statusClass = isChanged(chat.key) ? "changed" : saved && !chat.deferred && canOpen ? "granted" : ""
     sub.append(element("span", "sep", "·"), element("span", statusClass, status))
   }
   name.append(title, sub)
@@ -202,7 +209,7 @@ function openChat(key) {
   $(".workspace").classList.remove("rights")
   render()
   $("#scroll").scrollTop = 0
-  if (!state.web || state.allow_web_open) loadThread()
+  if (!state.web || (state.web_open_keys.includes(key) && webDraft.has(key))) loadThread()
   if (narrow.matches) $("#back").focus({ preventScroll: true })
   else $('.chat[aria-current="true"]')?.focus({ preventScroll: true })
 }
@@ -284,7 +291,10 @@ function readOption(chat) {
   toggle.onchange = () => {
     notify()
     if (toggle.checked) draft[key] = saved || "read"
-    else delete draft[key]
+    else {
+      delete draft[key]
+      webDraft.delete(key)
+    }
     render()
     $("#allow-read").focus({ preventScroll: true })
   }
@@ -310,9 +320,11 @@ function render() {
   const chat = state.chats.find((c) => c.key === selected)
   syncThread(chat)
   $("#webNotice").hidden = !state.web || !chat
+  $("#webOpen").checked = webDraft.has(selected)
+  $("#webOpen").disabled = !draft[selected] || (chat?.missing && !state.web_open_keys.includes(selected))
   $("#webStatus").textContent = $("#webOpen").checked
-    ? "Во всех выбранных чатах этого аккаунта Telegram Web может отметить сообщения прочитанными"
-    : "Автоматическое открытие отключено для всего аккаунта. Выбор чатов сохранится. Для фонового чтения подключи Telegram API"
+    ? "Telegram Web может отметить сообщения этого чата прочитанными"
+    : !draft[selected] ? "Сначала разреши чтение этого чата" : "Открытие через MCP заблокировано. Настройка касается только этого чата"
   if (!chat) {
     $(".workspace").classList.remove("detail", "rights")
     panel.append(element("p", "placeholder", "Выбери чат в списке, чтобы настроить доступ для ИИ"))
@@ -330,9 +342,9 @@ function render() {
       element(
         "p",
         "changeNote changed",
-        draft[key]
-          ? "ИИ получит доступ после сохранения"
-          : "После сохранения ИИ перестанет видеть этот чат",
+        !draft[key] ? "После сохранения ИИ перестанет видеть этот чат"
+          : state.web && !webDraft.has(key) ? "После сохранения MCP не сможет открывать этот чат"
+          : "ИИ получит доступ после сохранения",
       ),
     )
   if (chat.missing) card.append(element("p", "advice", "Чат недоступен. Можно закрыть доступ"))
@@ -366,7 +378,7 @@ function render() {
   const ops = state.legacy[key] || []
   if (
     !state.demo &&
-    (!state.web || state.allow_web_open) &&
+    (!state.web || state.web_open_keys.includes(key)) &&
     !chat.missing &&
     (saved === "read" || ops.includes("history") || ops.includes("updates")) &&
     !dirtyCount()
@@ -387,16 +399,13 @@ function preview(confirming = false, planned = Boolean(dirtyCount())) {
     : planned
       ? "Доступ после сохранения изменений"
       : "Сейчас ИИ может читать эти чаты"
-  if (state.web && !((planned && $("#webOpen").checked) || (!planned && state.allow_web_open)))
-    $("#subtitle").textContent = "Выбор чатов сохранён отдельно. Открытие Telegram Web через MCP отключено"
-  if (confirming && state.web && $("#webOpen").checked)
+  const opening = planned ? webDraft : new Set(state.web_open_keys)
+  if (state.web && !confirming)
+    $("#subtitle").textContent = "Можно открывать через Telegram Web · " + opening.size
+  if (confirming && addsWebAccess())
     $("#subtitle").textContent += ". Telegram Web может отметить сообщения прочитанными"
   const content = $("#content")
   content.replaceChildren()
-  if (state.web && webChanged() && planned)
-    content.append(element("p", "", $("#webOpen").checked
-      ? "Разрешить открытие выбранных чатов в Telegram Web для всего аккаунта"
-      : "Не открывать чаты этого аккаунта через MCP"))
   const grants = planned ? draft : state.grants
   for (const chat of state.chats) {
     if (confirming ? !isChanged(chat.key) : !grants[chat.key]) continue
@@ -408,7 +417,9 @@ function preview(confirming = false, planned = Boolean(dirtyCount())) {
         "",
         chat.deferred && grants[chat.key]
           ? "Приостановлено до загрузки чата"
-          : accessText(chat.key, grants[chat.key]),
+          : state.web && grants[chat.key]
+            ? opening.has(chat.key) ? "Разрешено открытие в Telegram Web" : "Открытие в Telegram Web заблокировано"
+            : accessText(chat.key, grants[chat.key]),
       ),
     )
     content.append(entry)
@@ -457,7 +468,7 @@ $("#existing").onclick = () => preview(false, false)
 $("#planned").onclick = () => preview(false, true)
 $("#reset").onclick = () => {
   draft = structuredClone(state.grants)
-  $("#webOpen").checked = Boolean(state.allow_web_open)
+  webDraft = new Set(state.web_open_keys)
   notify()
   render()
 }
@@ -465,7 +476,7 @@ $("#preview").onclick = () => preview()
 $("#close").onclick = () => $("#modal").close()
 function changes() {
   return { revision: state.revision, grants: draft,
-    ...(state.web ? { allow_web_open: $("#webOpen").checked } : {}) }
+    ...(state.web ? { web_open_keys: [...webDraft].sort() } : {}) }
 }
 $("#confirm").onclick = () => {
   $("#modal").close()
@@ -473,7 +484,7 @@ $("#confirm").onclick = () => {
 }
 $("#save").onclick = () => {
   const expanded = Object.keys(draft).some((key) => !state.grants[key])
-  if (!state.demo && (expanded || (webChanged() && $("#webOpen").checked))) preview(true)
+  if (!state.demo && (expanded || addsWebAccess())) preview(true)
   else api("save", changes())
 }
 function filterChats(allowed) {

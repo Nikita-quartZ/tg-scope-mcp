@@ -26,7 +26,7 @@ class Conversation(Model):
 
 
 class Change(Model):
-    allow_web_open: bool | None = None
+    web_open_keys: list[Key] | None = Field(default=None, max_length=500)
     revision: int
     grants: dict[Key, Literal["read", "legacy"]] = Field(max_length=500)
     confirmed: bool = False
@@ -119,7 +119,7 @@ class Owner:
             "deferred": pending,
             "demo": self.demo,
             "web": self.web,
-            "allow_web_open": policy.allow_web_open,
+            "web_open_keys": sorted(policy.web_open_keys),
             "revision": policy.revision,
             "chats": [
                 {
@@ -161,11 +161,23 @@ class Owner:
             current = self.policies.load()
             if current.revision != change.revision:
                 raise Conflict
-            opening = (
-                current.allow_web_open if change.allow_web_open is None else change.allow_web_open
-            )
-            if opening and (not self.web or (not current.allow_web_open and not change.confirmed)):
-                raise Denied
+            # Клиент, меняющий только список чатов, не расширяет разрешение на открытие
+            opening = current.web_open_keys.intersection(change.grants)
+            if change.web_open_keys is not None:
+                opening = frozenset(change.web_open_keys)
+                if (
+                    not self.web
+                    or len(opening) != len(change.web_open_keys)
+                    or not opening <= change.grants.keys()
+                ):
+                    raise Denied
+                added = opening - current.web_open_keys
+                if added and (
+                    not change.confirmed
+                    or not added <= self.chats.keys()
+                    or added & self.deferred()
+                ):
+                    raise Denied
             allowed: dict[str, Grant] = {}
             deferred = self.deferred()
             for key, access in change.grants.items():
@@ -199,7 +211,7 @@ class Owner:
                 account=current.account,
                 revision=current.revision + 1,
                 grants=allowed,
-                allow_web_open=opening,
+                web_open_keys=opening,
             )
             if self.web and isinstance(self.policies, DeferredSelection):
                 self.policies.save_selection(updated, deferred.intersection(change.grants))
